@@ -19,7 +19,7 @@ from backend.tools import FindRouteArgs, ToolExecutor
 PLACES = [{"id": "start", "name": "출발지"}, {"id": "end", "name": "목적지"}]
 ROUTE = {
     "status": "ok", "nodes": PLACES,
-    "edges": [{"id": "edge1", "from": "end", "to": "start",
+    "edges": [{"id": "edge1", "from": "start", "to": "end",
                "kind": "indoorPath", "condition": "flat"}],
 }
 ARGS = {"start_node_id": "start", "end_node_id": "end",
@@ -71,7 +71,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(reply.message, "경로를 찾았어요. 아래 안내를 확인하세요.")
         self.assertEqual([n.id for n in reply.route.nodes], ["start", "end"])
         self.assertIsNone(reply.route.distance_m)
-        handler.assert_called_once_with(**ARGS, metric="cost", exclude_kinds=[], allow_exceptions=False)
+        handler.assert_called_once_with(**ARGS, metric="cost", exclude_kinds=[], excluded_edge_ids=[], allow_exceptions=False)
         # Full model content/signatures and matching call IDs are sent back.
         self.assertEqual(captured[1]["contents"][1], search.candidates[0].content)
         self.assertEqual(captured[1]["contents"][2].role, "user")
@@ -95,6 +95,35 @@ class AgentTests(unittest.TestCase):
         self.assertGreater(reply.route.distance_m, 0)
         self.assertEqual([n.id for n in reply.route.nodes], [n["id"] for n in manual["nodes"]])
         self.assertIsNone(reply.route.total_cost)
+
+    def test_chat_preserves_request_blocks_and_no_route_reasons(self):
+        args = dict(start_node_id="bearStatue", end_node_id="libraryEntranceF3", metric="distance")
+        # The first segment is the only measured exit. The second has a detour.
+        first, second = routes(FindRouteArgs(**args))["edges"][:2]
+        for blocked, status in [([second["id"]], "route"), ([first["id"]], "no_route")]:
+            agent, _, _, _ = setup_agent([
+                calls_response(
+                    ("search_places", {"query": args["start_node_id"]}),
+                    ("search_places", {"query": args["end_node_id"]}),
+                ),
+                calls_response(("find_route", args)),
+                text_response("결과"),
+            ])
+            direct = routes(FindRouteArgs(**args, excluded_edge_ids=blocked))
+            reply = agent.chat(ChatRequest(message="최단거리", excluded_edge_ids=blocked), ToolExecutor())
+            self.assertEqual(reply.status, status)
+            self.assertEqual(reply.model_dump(mode="json")["bypassed_reasons"], direct["bypassed_reasons"])
+            if reply.route:
+                self.assertEqual([e.id for e in reply.route.edges], [e["id"] for e in direct["edges"]])
+
+    def test_model_cannot_enable_fallback_by_itself(self):
+        agent, executor, _, handler = setup_agent([
+            calls_response(("search_places", {"query": "장소"})),
+            calls_response(("find_route", {**ARGS, "allow_exceptions": True})),
+            text_response("결과"),
+        ])
+        agent.chat(ChatRequest(message="계단 피하기"), executor)
+        self.assertFalse(handler.call_args.kwargs["allow_exceptions"])
 
     def test_distance_with_exclusions_asks_for_priority(self):
         agent, executor, _, handler = setup_agent([
@@ -183,7 +212,7 @@ class AgentTests(unittest.TestCase):
             calls_response(("find_route", {**ARGS, "allow_exceptions": True})),
             text_response("목적지까지 이동하세요."),
         ], alternative)
-        reply = agent.chat(ChatRequest(message="계단을 피해서 가줘"), executor)
+        reply = agent.chat(ChatRequest(message="필요하면 계단 허용", allow_exceptions=True), executor)
         self.assertEqual(reply.status, "route")
         self.assertEqual(reply.message, "경로를 찾았어요. 아래 안내를 확인하세요.")
         self.assertEqual(reply.route.exception_notice, alternative["exception_notice"])

@@ -3,6 +3,7 @@ from fastapi import FastAPI, HTTPException
 from backend.agent import AgentUnavailable, ChatRequest, ChatResponse, run_chat
 from backend.tools import FindRouteArgs, call_routing
 from backend.graph import load_graph
+from backend.restrictions import known_edge_ids
 from backend.routing import endpoint_info, is_route_endpoint, place_info
 
 app = FastAPI()
@@ -24,15 +25,13 @@ def routes(request: FindRouteArgs):
     graph = load_graph()
     result = call_routing("find_route", request.model_dump(), graph=graph)
     if result["status"] == "invalid_request":
-        raise HTTPException(status_code=400, detail="출발지 또는 도착지 ID가 올바르지 않습니다.")
-    if result["status"] == "no_route" and request.metric == "distance":
-        return {"status": "no_route", "message": "거리 정보가 있는 구간만으로 연결되지 않습니다.", "nodes": [], "edges": []}
+        raise HTTPException(status_code=400, detail="출발지, 도착지 또는 제외 구간 ID가 올바르지 않습니다.")
     if result["status"] == "ok":
         path = [node["id"] for node in result["nodes"]]
         result["nodes"] = [dict(graph.nodes[node_id]) for node_id in path]
         if request.metric == "distance":
             result["edges"] = [
-                {**graph.edges[u, v], "is_exception": False} for u, v in zip(path, path[1:])
+                {**graph.edges[edge["from"], edge["to"]], **edge} for edge in result["edges"]
             ]
             result["distance_basis"] = "registered_distance_or_endpoint_coordinates"
             return result
@@ -48,6 +47,8 @@ def health():
 
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
+    if request.excluded_edge_ids and not known_edge_ids(load_graph(), request.excluded_edge_ids):
+        raise HTTPException(status_code=400, detail="제외 구간 ID가 올바르지 않습니다.")
     try:
         return run_chat(request)
     except AgentUnavailable as exc:

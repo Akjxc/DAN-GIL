@@ -8,7 +8,8 @@ from google import genai
 from google.genai import errors, types
 from pydantic import Field
 
-from backend.tools import TOOL_DECLARATIONS, RouteResult, StrictModel, ToolExecutor
+from backend.restrictions import Restriction
+from backend.tools import TOOL_DECLARATIONS, RouteResult, StrictModel, Text, ToolExecutor
 
 #gpt가 만든 기본성격
 SYSTEM_INSTRUCTION = """
@@ -23,7 +24,7 @@ SYSTEM_INSTRUCTION = """
 출입구를 다시 고르는 답변에서는 이전 요청의 출발지·목적지 중 바뀌지 않은 장소와 이동 조건을 이어서 사용한다.
 경로 안내는 이번 요청에서 성공한 find_route 결과만 근거로 작성한다.
 이전 대화의 경로를 실제 계산 결과로 취급하지 않는다.
-사용자가 빼거나 피하고 싶은 구간은 제외 조건에 반영한다. '계단만 빼줘' 같은 회피 요청은 allow_exceptions=true를 사용한다.
+사용자가 빼거나 피하고 싶은 구간은 제외 조건에 반영한다. 예외를 명시적으로 허용한 경우에만 allow_exceptions=true를 사용한다.
 사용 불가, 절대 금지, 휠체어 이용처럼 필수 조건이면 allow_exceptions=false를 사용한다. 이전 대화의 필수 조건도 유지한다.
 같은 요청을 다시 탐색하더라도 제외 목록이나 예외 허용 여부를 임의로 바꾸지 않는다.
 경로를 찾았으면 '경로를 찾았어요.'라고 짧게 답한다. 상세 경로와 예외 구간은 지도 화면에 표시된다.
@@ -48,6 +49,8 @@ class ChatMessage(StrictModel):
 
 
 class ChatRequest(StrictModel):
+    excluded_edge_ids: list[Text] = Field(default_factory=list)
+    allow_exceptions: bool = Field(default=False, strict=True)
     message: str = Field(min_length=1, max_length=4000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=20)
 
@@ -56,6 +59,7 @@ class ChatResponse(StrictModel):
     status: Literal["reply", "route", "no_route", "error"]
     message: str
     route: RouteResult | None = None
+    bypassed_reasons: list[Restriction] = Field(default_factory=list)
     error_code: str | None = None
 
 
@@ -94,6 +98,7 @@ class RouteAgent:
         contents.append(types.Content(
             role="user", parts=[types.Part.from_text(text=request.message)]
         ))
+        executor.excluded_edge_ids.update(dict.fromkeys(request.excluded_edge_ids))
         config = generation_config()
         last_route = None
         last_error = None
@@ -111,13 +116,10 @@ class RouteAgent:
                 if last_error:
                     return error_reply(last_error)
                 if last_route:
-                    if last_route.status == "no_route":
-                        return ChatResponse(
-                            status="no_route", message="요청한 조건을 만족하는 경로가 없어요."
-                        )
                     if last_route.status == "invalid_request":
                         return error_reply("invalid_route_request")
-                    return ChatResponse(status="route", message="경로를 찾았어요. 아래 안내를 확인하세요.", route=last_route)
+                    return ChatResponse(status="route", message="경로를 찾았어요. 아래 안내를 확인하세요.", route=last_route,
+                                        bypassed_reasons=last_route.bypassed_reasons)
                 message = "\n".join(p.text for p in parts if p.text and not p.thought).strip()
                 if not message:
                     return error_reply("empty_response")
@@ -132,7 +134,10 @@ class RouteAgent:
                 # A failed route attempt must invalidate any earlier route.
                 if call.name == "find_route":
                     last_route = None
-                result = executor.execute(call.name, call.args or {})
+                arguments = dict(call.args or {})
+                if call.name == "find_route" and not request.allow_exceptions:
+                    arguments["allow_exceptions"] = False
+                result = executor.execute(call.name, arguments)
                 if result.get("status") == "error":
                     last_error = result["code"]
                     if last_error == "distance_with_exclusions":
@@ -155,10 +160,11 @@ class RouteAgent:
                         )
                     if call.name == "find_route":
                         last_route = RouteResult.model_validate(result)
-                        if last_route.metric == "distance" and last_route.status == "no_route":
+                        if last_route.status == "no_route":
                             return ChatResponse(
                                 status="no_route",
-                                message="거리 정보가 있는 구간만으로는 출발지와 목적지를 연결할 수 없어요.",
+                                message=last_route.message or "요청한 조건을 만족하는 경로가 없어요.",
+                                bypassed_reasons=last_route.bypassed_reasons,
                             )
                 results.append(types.Part(function_response=types.FunctionResponse(
                     id=call.id, name=call.name, response=result,

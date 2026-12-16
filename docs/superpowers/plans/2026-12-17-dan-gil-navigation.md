@@ -48,7 +48,7 @@
 
 | 현재 상태 | 마지막 통과 | 다음 작업 | 미확인 사항 |
 |---|---|---|---|
-| R1 완료 · 기준 cb58b1a | 01 검증 및 세 작업자 분석 완료 | R2 → R3 → R4 순서로 검증 후 minjun에 라운드별 커밋, R4 후 정지 | 실제 카카오맵, Gemini, Vite 프록시 연동 |
+| R2 완료 · 기준 f4ef887 | 02·05 완료. 61개 테스트, 빌드, Edge 2개 해상도 및 직접 검색·구간 제외 연동 통과 | 다음 라운드 | 실제 카카오맵·Gemini 연동 |
 
 #### R1 분석 결과 · run_ac17d240d8a8
 
@@ -98,9 +98,9 @@
 
 ### 02. 데스크톱 배치와 사이드바
 
-- [ ] F/CampusExperience.jsx·css, F/components/RoutePanel.jsx에서 소개 영역과 긴 목록을 걷어낸다. 좌측에 직접 입력·챗봇 탭, 편집 가능한 경로 요약, 교환, 조건 칩, 브리핑과 통제 카드를 배치한다. 검색 전에는 입력 폼을 펼친다.
-- [ ] 우측에 캠퍼스 헤더, 지도, 장소 표시 토글·전체/출입구/분기점 필터·범례를 둔다. 대화 내역만 내부 스크롤하고 입력창은 탭 전환 즉시 포커스한다. 미연동 버튼이나 정상 운영 문구를 꾸며 넣지 않는다.
-- [ ] F 검증과 1366×768, 1440×900 화면 비교. 검색 전·후와 긴 대화에서 페이지 스크롤, 지도 잘림, 늦게 도착한 채팅 응답의 덮어쓰기가 없어야 한다.
+- [x] F/CampusExperience.jsx·css, F/components/RoutePanel.jsx에서 소개 영역과 긴 목록을 걷어낸다. 좌측에 직접 입력·챗봇 탭, 편집 가능한 경로 요약, 교환, 조건 칩, 브리핑과 통제 카드를 배치한다. 검색 전에는 입력 폼을 펼친다.
+- [x] 우측에 캠퍼스 헤더, 지도, 장소 표시 토글·전체/출입구/분기점 필터·범례를 둔다. 대화 내역만 내부 스크롤하고 입력창은 탭 전환 즉시 포커스한다. 미연동 버튼이나 정상 운영 문구를 꾸며 넣지 않는다.
+- [x] F 검증과 1366×768, 1440×900 화면 비교. 검색 전·후와 긴 대화에서 페이지 스크롤, 지도 잘림, 늦게 도착한 채팅 응답의 덮어쓰기가 없어야 한다.
 
 ### 03. 건물별 이동 요약과 포탈 타임라인
 
@@ -118,10 +118,10 @@
 
 ### 05. 공통 통제 필터와 경로 계약
 
-- [ ] B/tools.py, B/main.py, B/routing.py, 신규 B/restrictions.py에서 요청별 그래프 뷰를 생성한다. 모든 metric과 Gemini 도구 및 최소 예외 탐색이 같은 뷰를 사용한다. 기본 그래프는 변경하지 않는다.
-- [ ] FindRouteArgs에 excluded_edge_ids 목록을 추가하고 RouteResult에 bypassed_reasons 목록을 추가한다. 사유는 target_type, target_id, reason, expires_at을 갖는다. 직접 검색과 챗봇 모두 경로 순서에 따른 from/to와 동일한 엣지 id를 유지한다. 차단된 출발·도착은 명시적인 no_route로 반환한다.
-- [ ] F/services/routeService.js에서 no_route의 사유를 보존하고, 계단 회피 선택만으로 allow_exceptions가 켜지지 않도록 수정한다. distance와 회피 옵션의 기존 422 충돌은 UI에서 조합을 제한한다.
-- [ ] tests/test_restrictions.py와 B·F 검증. 양방향 차단, 알 수 없는 ID, 차단된 출발지, 모든 metric 및 예외 재진입 금지, 다음 요청의 독립성을 확인한다.
+- [x] B/tools.py, B/main.py, B/routing.py, 신규 B/restrictions.py에서 요청별 그래프 뷰를 생성한다. 모든 metric과 Gemini 도구 및 최소 예외 탐색이 같은 뷰를 사용한다. 기본 그래프는 변경하지 않는다.
+- [x] FindRouteArgs에 excluded_edge_ids 목록을 추가하고 RouteResult에 bypassed_reasons 목록을 추가한다. 사유는 target_type, target_id, reason, expires_at을 갖는다. 직접 검색과 챗봇 모두 경로 순서에 따른 from/to와 동일한 엣지 id를 유지한다. 차단된 출발·도착은 명시적인 no_route로 반환한다.
+- [x] F/services/routeService.js에서 no_route의 사유를 보존하고, 계단 회피 선택만으로 allow_exceptions가 켜지지 않도록 수정한다. distance와 회피 옵션의 기존 422 충돌은 UI에서 조합을 제한한다.
+- [x] tests/test_restrictions.py와 B·F 검증. 양방향 차단, 알 수 없는 ID, 차단된 출발지, 모든 metric 및 예외 재진입 금지, 다음 요청의 독립성을 확인한다.
 
 ### 06. 시간 통제와 우회 사유 배너
 

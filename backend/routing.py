@@ -119,6 +119,13 @@ def find_distance_route(graph, start, end):
     return path, total
 
 
+def route_edge(graph, u, v):
+    """Keep the physical edge ID and orient endpoints in traversal order."""
+    edge = graph.edges[u, v]
+    return {"id": edge["id"], "from": u, "to": v,
+            "kind": edge["kind"], "condition": edge["condition"]}
+
+
 def place_info(graph, node_id):
     """Return only fields accepted by the AI interface."""
     node = graph.nodes[node_id]

@@ -15,7 +15,8 @@ export async function requestPlaces(signal) {
     .map(node => ({ ...node, name: landmarks[node.id] || node.name }));
 }
 
-export async function requestRoute(start, end, avoidStairs, signal, mode = 'shortest') {
+export async function requestRoute(start, end, avoidStairs, signal, mode = 'shortest',
+  { excludedEdgeIds = [], allowExceptions = false } = {}) {
   const response = await fetch('/api/routes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -25,14 +26,15 @@ export async function requestRoute(start, end, avoidStairs, signal, mode = 'shor
       end_node_id: end,
       metric: mode === 'shortest' ? 'distance' : mode === 'indoor' ? 'indoor_priority' : 'cost',
       exclude_conditions: avoidStairs ? ['stair'] : [],
-      allow_exceptions: avoidStairs,
+      excluded_edge_ids: excludedEdgeIds,
+      allow_exceptions: allowExceptions === true,
     }),
   });
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     throw new Error(typeof result?.detail === 'string' ? result.detail : '경로 서버에 연결하지 못했습니다. 백엔드 실행 상태를 확인해 주세요.');
   }
-  if (result?.status === 'no_route') return null;
+  if (result?.status === 'no_route') return result;
   if (result?.status !== 'ok') throw new Error('올바른 경로를 받지 못했습니다.');
   return result;
 }

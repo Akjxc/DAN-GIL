@@ -1,46 +1,11 @@
-import { routeExceptionLabel } from '../campusGraph';
+import { useEffect, useRef } from 'react';
 
-function buildGuidance(route, names) {
-  const steps = [];
-  for (let i = 0; i < route.edges.length; i++) {
-    const edge = route.edges[i];
-    const exceptionLabel = routeExceptionLabel(edge);
-    let endIndex = i + 1;
-    if (edge.condition === 'elevator' || edge.condition === 'stair') {
-      while (
-        endIndex < route.edges.length &&
-        route.edges[endIndex].condition === edge.condition &&
-        routeExceptionLabel(route.edges[endIndex]) === exceptionLabel
-      )
-        endIndex++;
-    }
-    const destination = names[route.path[endIndex]];
-    const last = endIndex === route.path.length - 1;
-    const floor = destination?.floor;
-    const floorLabel = floor == null ? '' : floor < 0 ? '지하 ' + Math.abs(floor) + '층' : floor + '층';
-    const transport =
-      edge.condition === 'elevator' ? '엘리베이터' : edge.condition === 'stair' ? '계단' : null;
-    steps.push({
-      label:
-        exceptionLabel ||
-        (last ? '도착' : transport || (edge.kind === 'indoorPath' ? '실내 이동' : '실외 이동')),
-      highlightedException: Boolean(exceptionLabel),
-      title: last
-        ? destination.name + '에 도착합니다.'
-        : transport && floorLabel
-          ? transport + '로 ' + floorLabel + '까지 이동하세요.'
-          : destination.name +
-            (transport ? '에서 ' + transport + '를 이용하세요.' : ' 방향으로 이동하세요.'),
-      detail:
-        edge.condition === 'slope'
-          ? '경사 구간'
-          : !transport && !last && edge.kind === 'indoorPath'
-            ? '연결된 복도를 따라 이동합니다.'
-            : null,
-    });
-    i = endIndex - 1;
-  }
-  return steps;
+function modeSummaryLabel(route, modes, mode, avoid) {
+  if (route?.exception_notice) return '대안 경로';
+  if (route?.source === 'chat') return '챗봇 경로';
+  const activeMode = modes.find((m) => m.id === mode);
+  if (mode === 'indoor' && avoid) return `${activeMode?.name || '실내 위주'} · 계단 제외`;
+  return activeMode?.name || '캠퍼스 길찾기';
 }
 
 export default function RoutePanel({
@@ -56,6 +21,11 @@ export default function RoutePanel({
   modes,
   mode,
   onModeChange,
+  indoorAvoidStairs,
+  onToggleIndoorAvoid,
+  avoid,
+  editingRoute,
+  setEditingRoute,
   messages,
   busy,
   chatBottomRef,
@@ -67,10 +37,33 @@ export default function RoutePanel({
   routeError,
   searched,
   route,
+  noRouteInfo,
   routeNames,
-  avoid,
-  exceptionColor,
 }) {
+  const chatInputRef = useRef(null);
+
+  useEffect(() => {
+    if (panelMode === 'chatbot') {
+      chatInputRef.current?.focus();
+    }
+  }, [panelMode]);
+
+  const startName = routeNames[start]?.name || start;
+  const endName = routeNames[end]?.name || end;
+  const activeMode = modes.find((m) => m.id === mode);
+
+  const stairCount = route ? route.edges.filter((e) => e.condition === 'stair').length : 0;
+  const slopeCount = route ? route.edges.filter((e) => e.condition === 'slope').length : 0;
+  const elevatorCount = route ? route.edges.filter((e) => e.condition === 'elevator').length : 0;
+
+  const bypassedReasons =
+    route?.bypassed_reasons?.length
+      ? route.bypassed_reasons
+      : noRouteInfo?.bypassed_reasons?.length
+        ? noRouteInfo.bypassed_reasons
+        : [];
+  const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
+
   return (
     <aside className="search-panel">
       <div className="panel-tabs" role="tablist" aria-label="길찾기 입력 방식">
@@ -79,12 +72,12 @@ export default function RoutePanel({
             'manual',
             '직접 입력',
             <svg
-              width="19"
-              height="19"
+              width="16"
+              height="16"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="1.7"
+              strokeWidth="1.8"
               strokeLinecap="round"
               strokeLinejoin="round"
               aria-hidden="true"
@@ -97,6 +90,7 @@ export default function RoutePanel({
         ].map(([id, label, icon]) => (
           <button
             key={id}
+            type="button"
             id={'tab-' + id}
             role="tab"
             aria-selected={panelMode === id}
@@ -108,7 +102,6 @@ export default function RoutePanel({
                 e.preventDefault();
                 const next = id === 'manual' ? 'chatbot' : 'manual';
                 setPanelMode(next);
-                document.getElementById('tab-' + next)?.focus();
               }
             }}
           >
@@ -117,6 +110,7 @@ export default function RoutePanel({
           </button>
         ))}
       </div>
+
       <div
         id="panel-manual"
         className="manual-panel"
@@ -124,74 +118,290 @@ export default function RoutePanel({
         aria-labelledby="tab-manual"
         hidden={panelMode !== 'manual'}
       >
-        <div className="panel-title">
-          <span className="mini-icon">
-            <svg
-              viewBox="0 0 28 28"
-              width="29"
-              height="29"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M22 11c0 6-8 12-8 12S6 17 6 11a8 8 0 1 1 16 0Z" />
-              <circle cx="14" cy="11" r="2.8" />
-              <path d="M7 23c-2 0-3 1-3 2h20c0-1-1-2-3-2" strokeOpacity=".3" />
-            </svg>
-          </span>
-          <div>
-            <h2>어디로 가시나요?</h2>
-            <p>캠퍼스 안의 길을 연결합니다</p>
-          </div>
-        </div>
-        <div className="location-fields">
-          {[
-            [start, onStartChange, '출발지', 'A'],
-            [end, onEndChange, '도착지', 'B'],
-          ].map(([value, onChange, label, letter]) => (
-            <label className="place-field" key={letter}>
-              <span className={`letter ${letter}`}>{letter}</span>
-              <span>
-                <small>{label}</small>
-                <select
-                  aria-label={label}
-                  value={value}
-                  disabled={!routePlaces.length}
-                  onChange={(e) => onChange(e.target.value)}
+        {searched && (
+          <div className="route-summary-header">
+            <div className="route-summary-row">
+              <button
+                type="button"
+                className={`route-summary-pill ${editingRoute ? 'editing' : ''}`}
+                aria-expanded={editingRoute}
+                onClick={() => setEditingRoute((v) => !v)}
+                title="출발지·도착지 및 이동 조건 편집"
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  {routePlaces.map((n) => (
-                    <option key={n.id} value={n.id}>
-                      {n.name}
-                    </option>
-                  ))}
-                </select>
-              </span>
-            </label>
-          ))}
-          <button className="swap" aria-label="출발지와 도착지 바꾸기" onClick={onSwap}>
-            ⇅
-          </button>
-        </div>
-        {placesError && (
-          <p className="mode-warning" role="status">
-            {placesError}
-          </p>
-        )}
-      </div>
-      {panelMode === 'chatbot' && (
-        <section id="panel-chatbot" className="panel-chat" role="tabpanel" aria-labelledby="tab-chatbot">
-          <div className="chat-intro">
-            <span className="chat-intro-icon">✦</span>
-            <h2>말로 찾는 캠퍼스의 길</h2>
-            <p>
-              출발지와 목적지를 알려주세요.
-              <br />
-              이동 조건까지 함께 안내할게요.
-            </p>
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <span className="summary-text">
+                  {startName} → {endName}
+                </span>
+                <span className="summary-edit-hint">{editingRoute ? '접기' : '편집'}</span>
+              </button>
+              <button
+                type="button"
+                className="swap-inline"
+                aria-label="출발지와 도착지 바꾸기"
+                title="출발지와 도착지 바꾸기"
+                onClick={onSwap}
+              >
+                ⇄
+              </button>
+            </div>
+            {!editingRoute && (
+              <div className="active-condition-row">
+                <button
+                  type="button"
+                  className="condition-chip active"
+                  onClick={() => setEditingRoute(true)}
+                >
+                  <span aria-hidden="true">✦</span>
+                  <span>
+                    {activeMode?.name}
+                    {mode === 'accessible'
+                      ? ' (계단 엄격 제외)'
+                      : mode === 'indoor' && indoorAvoidStairs
+                        ? ' (계단 제외)'
+                        : ''}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
+        )}
+
+        {(!searched || editingRoute) && (
+          <div className="route-form-section">
+            <div className="location-fields">
+              {[
+                [start, onStartChange, '출발지', 'A'],
+                [end, onEndChange, '도착지', 'B'],
+              ].map(([value, onChange, label, letter]) => (
+                <label className="place-field" key={letter}>
+                  <span className={`letter ${letter}`}>{letter}</span>
+                  <span>
+                    <small>{label}</small>
+                    <select
+                      aria-label={label}
+                      value={value}
+                      disabled={!routePlaces.length}
+                      onChange={(e) => onChange(e.target.value)}
+                    >
+                      {routePlaces.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name}
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                </label>
+              ))}
+              <button
+                type="button"
+                className="swap"
+                aria-label="출발지와 도착지 바꾸기"
+                title="출발지와 도착지 바꾸기"
+                onClick={onSwap}
+              >
+                ⇅
+              </button>
+            </div>
+            {placesError && (
+              <p className="mode-warning" role="status">
+                {placesError}
+              </p>
+            )}
+
+            <div className="condition-section">
+              <span className="section-label">이동 조건</span>
+              <div className="mode-chips" role="group" aria-label="이동 방식 선택">
+                {modes.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={mode === m.id}
+                    className={`mode-chip ${mode === m.id ? 'selected' : ''}`}
+                    onClick={() => onModeChange(m.id)}
+                  >
+                    <b>{m.name}</b>
+                    <small>{m.sub}</small>
+                  </button>
+                ))}
+              </div>
+              <div className="exclusion-row">
+                <button
+                  type="button"
+                  className={`exclusion-chip ${avoid ? 'selected' : ''}`}
+                  aria-pressed={avoid}
+                  disabled={mode !== 'indoor'}
+                  title={
+                    mode === 'shortest'
+                      ? '최단 경로(거리 기준)에서는 제외 조건을 함께 사용할 수 없습니다.'
+                      : mode === 'accessible'
+                        ? '계단 없는 경로에서는 계단이 항상 엄격 제외됩니다.'
+                        : '실내 위주 탐색 시 계단 구간을 제외합니다.'
+                  }
+                  onClick={onToggleIndoorAvoid}
+                >
+                  <span className="chip-check" aria-hidden="true">
+                    {avoid ? '✓' : '+'}
+                  </span>
+                  <span>계단 제외</span>
+                  <small>
+                    {mode === 'accessible'
+                      ? '엄격 적용'
+                      : mode === 'shortest'
+                        ? '거리 기준과 동시 사용 불가'
+                        : indoorAvoidStairs
+                          ? '적용 중'
+                          : '선택 가능'}
+                  </small>
+                </button>
+              </div>
+            </div>
+
+            <button type="button" className="search-button" disabled={routeBusy} onClick={search}>
+              {routeBusy ? '경로 계산 중…' : '경로 찾기'} <span aria-hidden="true">↗</span>
+            </button>
+          </div>
+        )}
+
+        {routeError && (
+          <div className="sidebar-card alert-card" role="alert">
+            <div className="card-header">
+              <span className="card-icon danger" aria-hidden="true">!</span>
+              <strong>경로 조회 오류</strong>
+            </div>
+            <p className="card-body-text">{routeError}</p>
+          </div>
+        )}
+
+        <div className="results" aria-live="polite">
+          {!searched ? (
+            <div className="sidebar-card empty-card">
+              <p className="card-body-text">
+                출발지와 도착지, 이동 조건을 선택한 뒤 <b>경로 찾기</b>를 눌러 주세요.
+              </p>
+            </div>
+          ) : !route ? (
+            <div className="sidebar-card alert-card">
+              <div className="card-header">
+                <span className="card-icon danger" aria-hidden="true">!</span>
+                <strong>이동 가능한 경로 없음</strong>
+              </div>
+              <p className="card-body-text">
+                {noRouteInfo?.message ||
+                  '선택한 조건으로 이동할 수 있는 경로가 없습니다. 다른 출입구 또는 이동 조건을 선택해 주세요.'}
+              </p>
+            </div>
+          ) : (
+            <section className="sidebar-card briefing-card" aria-label="경로 브리핑">
+              <div className="card-header">
+                <span className="card-icon primary" aria-hidden="true">✦</span>
+                <strong>{start === end ? '같은 장소입니다' : '경로 브리핑'}</strong>
+                <span className="card-badge">
+                  {modeSummaryLabel(route, modes, mode, avoid)}
+                </span>
+              </div>
+              <div className="journey-endpoints">
+                <p>
+                  <span className="letter">A</span>
+                  <span>{startName}</span>
+                </p>
+                <div className="journey-connector" aria-hidden="true" />
+                <p>
+                  <span className="letter B">B</span>
+                  <span>{endName}</span>
+                </p>
+              </div>
+              <div className="route-stats">
+                {Number.isFinite(route.distance_m) && (
+                  <span>
+                    거리 <b>약 {Math.round(route.distance_m)}m</b>
+                  </span>
+                )}
+                {Number.isFinite(route.outdoor_distance_m) && (
+                  <span>
+                    실외 <b>약 {Math.round(route.outdoor_distance_m)}m</b>
+                  </span>
+                )}
+                <span>
+                  계단 <b>{stairCount}구간</b>
+                </span>
+                {slopeCount > 0 && (
+                  <span>
+                    경사 <b>{slopeCount}구간</b>
+                  </span>
+                )}
+                {elevatorCount > 0 && (
+                  <span>
+                    <b>엘리베이터 이용</b>
+                  </span>
+                )}
+                <span>
+                  이동 <b>{route.edges.length}구간</b>
+                </span>
+              </div>
+            </section>
+          )}
+
+          {hasControlNotice && (
+            <section className="sidebar-card control-card" role="status" aria-label="통제 및 우회 안내">
+              <div className="card-header">
+                <span className="card-icon danger" aria-hidden="true">▲</span>
+                <strong>통제 · 우회 안내</strong>
+              </div>
+              {route?.exception_notice && (
+                <p className="card-body-text">{route.exception_notice}</p>
+              )}
+              {bypassedReasons.length > 0 && (
+                <ul className="control-reason-list">
+                  {bypassedReasons.map((item, idx) => (
+                    <li key={`${item.target_id || 'reason'}-${idx}`}>
+                      <span className="reason-dot" aria-hidden="true" />
+                      <div>
+                        <b>{item.reason}</b>
+                        {item.target_id && <small>{item.target_id}</small>}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+
+      {panelMode === 'chatbot' && (
+        <section
+          id="panel-chatbot"
+          className="panel-chat"
+          role="tabpanel"
+          aria-labelledby="tab-chatbot"
+        >
+          {searched && route && (
+            <div className="chat-route-banner">
+              <span className="chat-route-text">
+                지도 경로: {startName} → {endName}
+              </span>
+              <button
+                type="button"
+                className="chat-route-link"
+                onClick={() => setPanelMode('manual')}
+              >
+                요약 보기
+              </button>
+            </div>
+          )}
           <div className="panel-messages" aria-live="polite" aria-busy={busy}>
             {messages.map((m, i) => (
               <div className={'panel-message ' + m.role} key={i}>
@@ -205,7 +415,9 @@ export default function RoutePanel({
             ))}
             {busy && (
               <div className="panel-message bot">
-                <span className="bot-avatar">D</span>
+                <span className="bot-avatar" aria-hidden="true">
+                  D
+                </span>
                 <p className="chat-typing">
                   경로를 확인하고 있어요<span>···</span>
                 </p>
@@ -218,9 +430,10 @@ export default function RoutePanel({
               캠퍼스 길찾기 질문
             </label>
             <textarea
+              ref={chatInputRef}
               id="panel-question"
               rows={2}
-              placeholder="예: 정문에서 곰상까지 계단 없이"
+              placeholder="예: 치과대학 방면에서 곰상까지 계단 없이"
               value={input}
               maxLength={4000}
               onChange={(e) => setInput(e.target.value)}
@@ -231,133 +444,13 @@ export default function RoutePanel({
                 }
               }}
             />
-            <button disabled={busy || !input.trim()} aria-label="질문 보내기">
+            <button type="submit" disabled={busy || !input.trim()} aria-label="질문 보내기">
               ↑
             </button>
           </form>
           <p className="chat-keyboard-hint">Enter로 전송 · Shift + Enter로 줄바꿈</p>
         </section>
       )}
-      <div className="manual-panel shared-route-controls">
-        {panelMode === 'manual' && (
-          <>
-            <h3 className="section-label">이동 방식</h3>
-            <div className="mode-grid">
-              {modes.map((m) => (
-                <button
-                  key={m.id}
-                  style={{ '--mode-color': m.color }}
-                  className={mode === m.id ? 'mode selected' : 'mode'}
-                  onClick={() => onModeChange(m.id)}
-                >
-                  <span>{m.icon}</span>
-                  <b>{m.name}</b>
-                  <small>{m.sub}</small>
-                </button>
-              ))}
-            </div>
-            {mode === 'accessible' && (
-              <p className="fine-print">
-                휠체어 이용자를 위해 계단 구간을 제외하고 엘리베이터와 연결 통로를 이용합니다.
-              </p>
-            )}
-            {mode === 'indoor' && (
-              <p className="fine-print">
-                실내 연결을 우선하고, 밖으로 나가야 하면 실외 이동 거리가 가장 짧은 길을 찾습니다.
-              </p>
-            )}
-            <button className="search-button" disabled={routeBusy} onClick={search}>
-              {routeBusy ? '경로 계산 중…' : '경로 찾기'} <span>↗</span>
-            </button>
-          </>
-        )}
-        {routeError && (
-          <p className="mode-warning" role="alert">
-            경로를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.
-          </p>
-        )}
-        <div className="results" aria-live="polite">
-          {!searched ? (
-            <div className="empty-result">
-              <span>⌁</span>
-              <b>다음 목적지를 정해보세요</b>
-              <p>
-                출발지와 도착지를 선택하면
-                <br />
-                이동 경로를 안내합니다.
-              </p>
-            </div>
-          ) : !route ? (
-            <p className="mode-warning">
-              선택한 조건으로 이동할 수 있는 경로가 없습니다. 다른 출입구를 선택해 주세요.
-            </p>
-          ) : (
-            <>
-              <div className="result-heading">
-                <b>{start === end ? '같은 장소입니다' : '추천 경로'}</b>
-                <span>
-                  {route.exception_notice
-                    ? '대안 경로'
-                    : route.source === 'chat'
-                      ? '챗봇 경로'
-                      : avoid
-                        ? '계단 제외'
-                        : '캠퍼스 길찾기'}
-                </span>
-              </div>
-              {route.exception_notice && <p className="mode-warning">{route.exception_notice}</p>}
-              <div className="journey-endpoints">
-                <p>
-                  <span className="letter">A</span>
-                  {routeNames[start]?.name}
-                </p>
-                <div className="journey-connector" />
-                <p>
-                  <span className="letter B">B</span>
-                  {routeNames[end]?.name}
-                </p>
-              </div>
-              <div className="route-stats">
-                {route.edges.some((e) => e.condition === 'stair') && (
-                  <span>
-                    계단 <b>{route.edges.filter((e) => e.condition === 'stair').length}구간</b>
-                  </span>
-                )}
-                {route.edges.some((e) => e.condition === 'slope') && (
-                  <span>
-                    경사 <b>{route.edges.filter((e) => e.condition === 'slope').length}구간</b>
-                  </span>
-                )}
-                {route.edges.some((e) => e.condition === 'elevator') && (
-                  <span>
-                    <b>엘리베이터 이용</b>
-                  </span>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-        {route && (
-          <section className="walking-guide">
-            <span className="eyebrow">단길 이동 안내</span>
-            <h3>목적지까지 이렇게 이동하세요</h3>
-            <ol>
-              {buildGuidance(route, routeNames).map((step, index) => (
-                <li key={index}>
-                  <span className="guide-number">{String(index + 1).padStart(2, '0')}</span>
-                  <div>
-                    <small style={step.highlightedException ? { color: exceptionColor } : undefined}>
-                      {step.label}
-                    </small>
-                    <b>{step.title}</b>
-                    {step.detail && <p>{step.detail}</p>}
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </section>
-        )}
-      </div>
     </aside>
   );
 }

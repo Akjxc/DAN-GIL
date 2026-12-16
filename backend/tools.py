@@ -11,6 +11,8 @@ from typing import Annotated, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from backend.restrictions import Restriction, restricted_graph
+
 logger = logging.getLogger(__name__)
 Text = Annotated[str, Field(min_length=1, max_length=200, strict=True)]
 EdgeKind = Literal["indoorPath", "outdoorPath"]
@@ -31,6 +33,7 @@ class FindRouteArgs(StrictModel):
     metric: Literal["cost", "distance", "indoor_priority"] = Field(
         default="cost", description="최단거리는 distance, 실내 우선은 indoor_priority, 일반 길찾기는 cost."
     )
+    excluded_edge_ids: list[Text] = Field(default_factory=list)
     exclude_kinds: list[EdgeKind] = Field(default_factory=list, max_length=2)
     exclude_conditions: list[Condition] = Field(default_factory=list, max_length=4)
     allow_exceptions: bool = Field(default=False, strict=True, description="조건을 만족하는 길이 없을 때만 예외 구간을 최소화한 대안을 허용합니다.")
@@ -73,6 +76,8 @@ class RouteResult(StrictModel):
     distance_m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     outdoor_distance_m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     duration_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    bypassed_reasons: list[Restriction] = Field(default_factory=list)
+    message: str | None = None
     exception_notice: str | None = None
 
     @model_validator(mode="after")
@@ -86,8 +91,7 @@ class RouteResult(StrictModel):
         if bool(self.exception_notice) != any(edge.is_exception for edge in self.edges):
             raise ValueError("The exception notice must match the marked segments")
         for start, end, edge in zip(self.nodes, self.nodes[1:], self.edges):
-            # All campus edges are bidirectional; stored orientation can differ.
-            if {start.id, end.id} != {edge.from_node, edge.to}:
+            if (start.id, end.id) != (edge.from_node, edge.to):
                 raise ValueError("Route edges do not match the node sequence")
         return self
 
@@ -113,7 +117,7 @@ DESCRIPTIONS = {
         "거리 기준과 회피 조건을 함께 요청하면 사용자가 어느 쪽을 우선할지 질문하세요. "
         "metric=cost는 실외 거리와 실내 기본 비용에 조건별 가중치를 적용합니다. "
         "계단을 못 쓰면 exclude_conditions에 stair를 넣으세요. "
-        "'계단만 빼줘', '되도록 피하고 싶어'처럼 회피를 원하면 allow_exceptions를 true로 설정하세요. "
+        "사용자가 예외를 명시적으로 허용한 경우에만 allow_exceptions를 true로 설정하세요. excluded_edge_ids는 항상 차단합니다. "
         "'계단은 못 써', '절대 포함하지 마' 같은 필수 조건이나 휠체어 요청이면 false로 설정하세요. "
         "제외 목록을 지우지 마세요. 대안이 가능하면 서버가 예외 구간을 최소화합니다."
     ),
@@ -149,7 +153,7 @@ def exception_notice(edges, excluded_kinds, excluded_conditions):
     return f"{labels} 구간을 모두 제외하면 가능한 경로가 없어서, 대안 경로에 {segments}를 포함했어요."
 
 
-def call_routing(name: str, arguments: dict, *, graph=None) -> dict:
+def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -> dict:
     """Adapt the team's NetworkX path list to the AI's structured result."""
     try:
         module = importlib.import_module("backend.routing")
@@ -172,6 +176,21 @@ def call_routing(name: str, arguments: dict, *, graph=None) -> dict:
         "start": arguments["start_node_id"], "end": arguments["end_node_id"],
         "excluded_kinds": excluded_kinds, "excluded_conditions": excluded_conditions,
     }
+    if route_args["start"] not in graph or route_args["end"] not in graph:
+        return {"status": "invalid_request"}
+    try:
+        if restrictions is None:
+            restrictions = graph.graph.get("restrictions", ())
+        graph, reasons = restricted_graph(graph, arguments.get("excluded_edge_ids", []), restrictions)
+    except ValueError:
+        return {"status": "invalid_request"}
+
+    def no_route(message):
+        return {"status": "no_route", "metric": metric, "message": message,
+                "nodes": [], "edges": [], "bypassed_reasons": reasons}
+
+    if route_args["start"] not in graph or route_args["end"] not in graph:
+        return no_route("출발지 또는 도착지가 통제 중입니다.")
     distance_m = outdoor_distance_m = None
     try:
         if metric == "distance":
@@ -186,18 +205,20 @@ def call_routing(name: str, arguments: dict, *, graph=None) -> dict:
                     raise
                 path = module.find_route_with_minimal_exceptions(graph, **route_args)
     except nx.NetworkXNoPath:
-        return {"status": "no_route", "metric": "distance"} if metric == "distance" else {"status": "no_route"}
+        if metric == "distance":
+            return no_route("이용 가능한 구간 중 거리 정보가 있는 구간만으로 연결되지 않습니다.")
+        return no_route("요청한 조건을 만족하는 경로가 없습니다.")
     except nx.NodeNotFound:
         return {"status": "invalid_request"}
     exception_kinds = ["outdoorPath"] if metric == "indoor_priority" else excluded_kinds
     exception_conditions = [] if metric == "indoor_priority" else excluded_conditions
     edges = []
     for u, v in zip(path, path[1:]):
-        edge = {key: graph.edges[u, v][key] for key in ("id", "from", "to", "kind", "condition")}
+        edge = module.route_edge(graph, u, v)
         edge["is_exception"] = edge["kind"] in exception_kinds or edge["condition"] in exception_conditions
         edges.append(edge)
     return {
-        "status": "ok", "metric": metric,
+        "status": "ok", "metric": metric, "bypassed_reasons": reasons,
         "total_cost": sum(
             module.base_edge_cost(graph, u, v, graph.edges[u, v])
             for u, v in zip(path, path[1:])
@@ -216,6 +237,7 @@ class ToolExecutor:
     def __init__(self, handlers: dict[str, Callable] | None = None):
         self.handlers = handlers
         self.known_node_ids: set[str] = set()
+        self.excluded_edge_ids: dict[str, None] = {}
         self.required_exclusions: tuple[set[str], set[str]] = (set(), set())
         self.allow_exceptions: bool | None = None
 
@@ -235,6 +257,8 @@ class ToolExecutor:
             if (not kinds <= set(args.exclude_kinds) or not conditions <= set(args.exclude_conditions)
                     or (self.allow_exceptions is False and args.allow_exceptions)):
                 return {"status": "error", "code": "constraints_changed"}
+            self.excluded_edge_ids.update(dict.fromkeys(args.excluded_edge_ids))
+            args.excluded_edge_ids = list(self.excluded_edge_ids)
             self.allow_exceptions = args.allow_exceptions
             kinds.update(args.exclude_kinds)
             conditions.update(args.exclude_conditions)
@@ -257,6 +281,8 @@ class ToolExecutor:
                     ):
                         raise ValueError("Route endpoints differ from request")
                     for edge in result.edges:
+                        if edge.id in self.excluded_edge_ids:
+                            raise ValueError("Route includes a blocked edge")
                         excluded = edge.kind in args.exclude_kinds or edge.condition in args.exclude_conditions
                         indoor_priority = args.metric == "indoor_priority"
                         exception = edge.kind == "outdoorPath" if indoor_priority else excluded

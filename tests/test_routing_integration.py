@@ -64,7 +64,7 @@ class RoutingIntegrationTests(unittest.TestCase):
         arguments = {"start_node_id": "mainGate", "end_node_id": "softwareMediaF3Hall",
                      "exclude_kinds": ["outdoorPath", "indoorPath"], "exclude_conditions": []}
         with patch("backend.routing.find_route_with_minimal_exceptions") as fallback:
-            self.assertEqual(call_routing("find_route", arguments), {"status": "no_route"})
+            self.assertEqual(call_routing("find_route", arguments)["status"], "no_route")
             fallback.assert_not_called()
         arguments["end_node_id"] = "missing-node"
         self.assertEqual(call_routing("find_route", arguments), {"status": "invalid_request"})
