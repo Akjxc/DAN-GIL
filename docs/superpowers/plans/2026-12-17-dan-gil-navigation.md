@@ -48,7 +48,7 @@
 
 | 현재 상태 | 마지막 통과 | 다음 작업 | 미확인 사항 |
 |---|---|---|---|
-| R2 완료 · 기준 f4ef887 | 02·05 완료. 61개 테스트, 빌드, Edge 2개 해상도 및 직접 검색·구간 제외 연동 통과 | 다음 라운드 | 실제 카카오맵·Gemini 연동 |
+| R3 완료 · 기준 515b7fd | 03·06 및 15-A 완료. Python 69개, JS 10개, 빌드, 시간별 포탈 전환과 두 화면 크기 검증 통과. 휴대폰 설치는 15-B에서 확인 | 다음 라운드 | 실제 카카오맵·Gemini 연동 |
 
 #### R1 분석 결과 · run_ac17d240d8a8
 
@@ -104,9 +104,9 @@
 
 ### 03. 건물별 이동 요약과 포탈 타임라인
 
-- [ ] F/portals.js에 buildPortals(nodes, edges)를 만들고 F/components/PortalTimeline.jsx에 연결한다. 연속된 건물 방문 단위로 key, buildingId, entryFloor, exitFloor, via, anchor, edgeIds를 만든다. 층은 엘리베이터 앞뒤 노드에서 얻는다. 좌표는 실제 출입구를 우선한다.
-- [ ] F/components/LiveMap.jsx에서 활성 칩을 강조하고 panTo와 setLevel을 적용한다. 전체 경로 맞춤은 새 경로 수신 때만 한다. 대체 지도에서도 선택을 표시한다.
-- [ ] frontend/tests/portals.test.mjs에서 1F→4F, 역방향, B1, 같은 건물 재방문, 출발=도착, 좌표 누락을 검증한다. F 검증 후 긴 타임라인만 가로 스크롤되는지 확인한다.
+- [x] F/portals.js에 buildPortals(nodes, edges)를 만들고 F/components/PortalTimeline.jsx에 연결한다. 연속된 건물 방문 단위로 key, buildingId, entryFloor, exitFloor, via, anchor, edgeIds를 만든다. 층은 엘리베이터 앞뒤 노드에서 얻는다. 좌표는 실제 출입구를 우선한다.
+- [x] F/components/LiveMap.jsx에서 활성 칩을 강조하고 panTo와 setLevel을 적용한다. 전체 경로 맞춤은 새 경로 수신 때만 한다. 대체 지도에서도 선택을 표시한다.
+- [x] frontend/tests/portals.test.mjs에서 1F→4F, 역방향, B1, 같은 건물 재방문, 출발=도착, 좌표 누락을 검증한다. F 검증 후 긴 타임라인만 가로 스크롤되는지 확인한다.
 
 ### 04. 지도 경로선과 배지
 
@@ -125,9 +125,9 @@
 
 ### 06. 시간 통제와 우회 사유 배너
 
-- [ ] B/graph.py, B/restrictions.py, B/tools.py에서 open_time, close_time, is_weekend_open을 검증한다. departure_at은 시간대 포함 선택값으로 받고 기본은 서버 현재 시각이다. Asia/Seoul 기준 개방 시각 포함, 폐쇄 시각 제외로 계산한다. 야간 연속 운영은 영업 시작일 기준으로 테스트한다.
-- [ ] 동일한 사용자 조건의 통제 전 기준 경로와 비교해 영향을 받은 구간만 bypassed_reasons로 반환한다. 전체 통제 목록과 구분한다. F/services/routeService.js, F/components/RoutePanel.jsx에서 희망 출발 시각과 배너를 연결한다. 운영시간이 없으면 ‘운영시간 미확인’으로 안내한다.
-- [ ] tests/test_schedule.py에서 고정 시각으로 05:59, 06:00, 21:59, 22:00, 주말, 자정, 무관한 통제를 검증한다. 테스트용 제1공학관 4층 폐쇄 시 2층 출구로 바뀌는지 B·F 검증한다.
+- [x] B/graph.py, B/restrictions.py, B/tools.py에서 open_time, close_time, is_weekend_open을 검증한다. departure_at은 시간대 포함 선택값으로 받고 기본은 서버 현재 시각이다. Asia/Seoul 기준 개방 시각 포함, 폐쇄 시각 제외로 계산한다. 야간 연속 운영은 영업 시작일 기준으로 테스트한다.
+- [x] 동일한 사용자 조건의 통제 전 기준 경로와 비교해 영향을 받은 구간만 bypassed_reasons로 반환한다. 전체 통제 목록과 구분한다. F/services/routeService.js, F/components/RoutePanel.jsx에서 희망 출발 시각과 배너를 연결한다. 운영시간이 없으면 ‘운영시간 미확인’으로 안내한다.
+- [x] tests/test_schedule.py에서 고정 시각으로 05:59, 06:00, 21:59, 22:00, 주말, 자정, 무관한 통제를 검증한다. 테스트용 제1공학관 4층 폐쇄 시 2층 출구로 바뀌는지 B·F 검증한다.
 
 ### 07. 지도 구간 선택과 개인 제외
 

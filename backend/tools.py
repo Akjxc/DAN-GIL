@@ -9,9 +9,9 @@ import json
 import logging
 from typing import Annotated, Callable, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
-from backend.restrictions import Restriction, restricted_graph
+from backend.restrictions import Restriction, active_restrictions, affected_reasons, blocked_view, schedule_status, seoul_time
 
 logger = logging.getLogger(__name__)
 Text = Annotated[str, Field(min_length=1, max_length=200, strict=True)]
@@ -27,7 +27,11 @@ class SearchPlacesArgs(StrictModel):
     query: Text
 
 
+DepartureAt = Annotated[AwareDatetime, BeforeValidator(seoul_time)]
+
+
 class FindRouteArgs(StrictModel):
+    departure_at: DepartureAt | None = None
     start_node_id: Text
     end_node_id: Text
     metric: Literal["cost", "distance", "indoor_priority"] = Field(
@@ -59,6 +63,7 @@ class SearchResult(StrictModel):
 
 
 class RouteEdge(StrictModel):
+    schedule_status: Literal["open", "unknown"] = "unknown"
     id: Text
     from_node: Text = Field(alias="from")
     to: Text
@@ -181,29 +186,37 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     try:
         if restrictions is None:
             restrictions = graph.graph.get("restrictions", ())
-        graph, reasons = restricted_graph(graph, arguments.get("excluded_edge_ids", []), restrictions)
+        local = seoul_time(arguments.get("departure_at"))
+        blocks = active_restrictions(graph, arguments.get("excluded_edge_ids", []), restrictions, local)
+        available = blocked_view(graph, blocks)
     except ValueError:
         return {"status": "invalid_request"}
 
     def no_route(message):
         return {"status": "no_route", "metric": metric, "message": message,
-                "nodes": [], "edges": [], "bypassed_reasons": reasons}
+                "nodes": [], "edges": [], "bypassed_reasons": affected_reasons(graph, blocks, solve, no_route=True)}
 
-    if route_args["start"] not in graph or route_args["end"] not in graph:
-        return no_route("출발지 또는 도착지가 통제 중입니다.")
-    distance_m = outdoor_distance_m = None
-    try:
+    def solve(view):
+        if route_args["start"] not in view or route_args["end"] not in view:
+            raise nx.NodeNotFound
+        distance_m = outdoor_distance_m = None
         if metric == "distance":
-            path, distance_m = module.find_distance_route(graph, route_args["start"], route_args["end"])
+            path, distance_m = module.find_distance_route(view, route_args["start"], route_args["end"])
         elif metric == "indoor_priority":
-            path, outdoor_distance_m = module.find_indoor_priority_route(graph, **route_args)
+            path, outdoor_distance_m = module.find_indoor_priority_route(view, **route_args)
         else:
             try:
-                path = module.find_route(graph, **route_args)
+                path = module.find_route(view, **route_args)
             except nx.NetworkXNoPath:
                 if not arguments.get("allow_exceptions", False) or not (excluded_kinds or excluded_conditions):
                     raise
-                path = module.find_route_with_minimal_exceptions(graph, **route_args)
+                path = module.find_route_with_minimal_exceptions(view, **route_args)
+        return path, distance_m, outdoor_distance_m
+
+    if route_args["start"] not in available or route_args["end"] not in available:
+        return no_route("출발지 또는 도착지가 통제 중입니다.")
+    try:
+        path, distance_m, outdoor_distance_m = solve(available)
     except nx.NetworkXNoPath:
         if metric == "distance":
             return no_route("이용 가능한 구간 중 거리 정보가 있는 구간만으로 연결되지 않습니다.")
@@ -215,10 +228,11 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     edges = []
     for u, v in zip(path, path[1:]):
         edge = module.route_edge(graph, u, v)
+        edge["schedule_status"] = schedule_status(graph.edges[u, v], local)
         edge["is_exception"] = edge["kind"] in exception_kinds or edge["condition"] in exception_conditions
         edges.append(edge)
     return {
-        "status": "ok", "metric": metric, "bypassed_reasons": reasons,
+        "status": "ok", "metric": metric, "bypassed_reasons": affected_reasons(graph, blocks, solve),
         "total_cost": sum(
             module.base_edge_cost(graph, u, v, graph.edges[u, v])
             for u, v in zip(path, path[1:])
@@ -269,7 +283,7 @@ class ToolExecutor:
                 handler = self.handlers.get(name)
                 if handler is None:
                     raise RoutingNotReady
-                raw = handler(**args.model_dump())
+                raw = handler(**args.model_dump(exclude_none=True))
             if name == "search_places":
                 result = SearchResult.model_validate(raw)
                 self.known_node_ids.update(place.id for place in result.matches)

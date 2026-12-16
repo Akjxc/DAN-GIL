@@ -1,7 +1,23 @@
 import json
+import re
 from pathlib import Path
 
 import networkx as nx
+
+
+def validate_schedule(edge):
+    """A missing pair means unknown hours. Weekend closure may stand alone."""
+    start, end = edge.get("open_time"), edge.get("close_time")
+    weekend = edge.get("is_weekend_open")
+    if weekend is not None and not isinstance(weekend, bool):
+        raise ValueError(f"Invalid is_weekend_open on {edge['id']}")
+    if start is None and end is None:
+        return
+    for value in (start, end):
+        if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            raise ValueError(f"Expected paired HH:MM hours on {edge['id']}")
+    if start == end:
+        raise ValueError(f"Ambiguous equal operating hours on {edge['id']}")
 
 
 def load_graph():
@@ -32,6 +48,7 @@ def load_graph():
 
     for document in documents:
         for edge in document.get("edges", []):
+            validate_schedule(edge)
             graph.add_edge(edge["from"], edge["to"], **edge)
     # 노드를 전부 등록한 다음 간선을 등록하는 이유는, 건물 내부의 간선이 다른 JSON에 정의된 출입구 노드를 연결할 수 있기 때문입니다.
 

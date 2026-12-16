@@ -1013,6 +1013,186 @@ a {
   pointer-events: none;
 }
 
+.map-surface.has-portal-timeline .map-caption {
+  bottom: 66px;
+}
+
+.map-surface.has-portal-timeline .place-card {
+  bottom: 72px;
+}
+
+.map-portal-notice {
+  position: absolute;
+  bottom: 66px;
+  right: 16px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  box-shadow: 0 2px 8px rgba(23, 32, 51, 0.08);
+  pointer-events: none;
+  z-index: 14;
+}
+
+/* Portal Timeline Overlay (Bottom Chip Bar) */
+.portal-timeline-dock {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 12px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.portal-timeline-track {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(220, 225, 233, 0.92);
+  box-shadow: 0 6px 20px rgba(23, 32, 51, 0.1);
+  backdrop-filter: blur(8px);
+}
+
+.portal-timeline-track::-webkit-scrollbar {
+  height: 4px;
+}
+
+.portal-timeline-track::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 0 14px;
+}
+
+.portal-timeline-track::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.55);
+  border-radius: 999px;
+}
+
+.portal-timeline-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.portal-timeline-arrow {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.portal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  box-shadow: 0 1px 3px rgba(23, 32, 51, 0.06);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.portal-chip:hover {
+  border-color: #93c5fd;
+  background: #f8fafc;
+}
+
+.portal-chip.active {
+  border-color: #4f46e5;
+  background: #eef2ff;
+  color: #1e3a8a;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.18);
+}
+
+.portal-chip.no-coords {
+  border-style: dashed;
+}
+
+.portal-chip-floor {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.portal-chip.active .portal-chip-floor {
+  color: #3730a3;
+  font-weight: 700;
+}
+
+.portal-via-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  background: #eff6ff;
+  color: var(--primary);
+}
+
+.portal-via-badge.elevator {
+  background: linear-gradient(135deg, #9654f5, #527bfa);
+  color: #ffffff;
+}
+
+.portal-via-badge.stair {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+/* Fallback SVG Portal Focus Marker */
+.svg-portal-focus {
+  pointer-events: none;
+}
+
+.svg-portal-pulse {
+  fill: rgba(79, 70, 229, 0.16);
+  stroke: rgba(79, 70, 229, 0.45);
+  stroke-width: 1.5;
+}
+
+.svg-portal-ring {
+  fill: #ffffff;
+  stroke: #4f46e5;
+  stroke-width: 4;
+}
+
+.svg-portal-pill {
+  fill: #eef2ff;
+  stroke: #4f46e5;
+  stroke-width: 1.8;
+}
+
+.svg-portal-pill-text {
+  fill: #1e3a8a;
+  font-size: 11px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+
 .place-card {
   position: absolute;
   bottom: 44px;
@@ -1278,6 +1458,37 @@ a {
   pointer-events: none;
 }
 
+.portal-focus-overlay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  transform: translateY(-16px);
+  pointer-events: none;
+}
+
+.portal-focus-ring {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 4px solid #4f46e5;
+  box-shadow: 0 0 0 6px rgba(79, 70, 229, 0.22), 0 4px 12px rgba(23, 32, 51, 0.2);
+}
+
+.portal-focus-badge {
+  white-space: nowrap;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #eef2ff;
+  border: 1.5px solid #4f46e5;
+  color: #1e3a8a;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.22);
+}
+
 /* Breakpoints */
 @media (min-width: 1600px) {
   .map-workspace {
@@ -1362,3 +1573,45 @@ a {
     max-height: 520px;
   }
 }
+
+.departure-time {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.departure-time button {
+  background: transparent;
+  color: var(--primary);
+  font-size: 11px;
+}
+.departure-time input {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: inherit;
+  font: inherit;
+}
+.schedule-status {
+  background: #fff7df;
+  color: #854d0e;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.chat-notices {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  max-height: 30%;
+  overflow: auto;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.control-reason-list { overflow-wrap: anywhere; }

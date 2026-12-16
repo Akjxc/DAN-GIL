@@ -1,9 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { places } from '../campusGraph';
+import { formatFloor, hasCoordinates } from '../portals';
 import { loadKakaoMapSdk } from '../services/mapService';
+
+function activeItemLabel(item) {
+  if (!item) return '';
+  if (item.kind !== 'portal') return item.label;
+  const entry = formatFloor(item.entryFloor);
+  const exit = formatFloor(item.exitFloor);
+  if (entry && exit) {
+    return `${item.buildingName} ${entry === exit ? entry : `${entry}→${exit}`}`;
+  }
+  return item.buildingName;
+}
 
 export default function LiveMap({
   route,
+  activeItem,
+  focusRequest,
   start,
   end,
   showEntrances,
@@ -14,6 +28,7 @@ export default function LiveMap({
   onError,
 }) {
   const el = useRef(null);
+  const fittedRouteRef = useRef(null);
   const [map, setMap] = useState(null);
   useEffect(() => {
     let cancelled = false;
@@ -29,6 +44,41 @@ export default function LiveMap({
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!map) return;
+    if (!route) {
+      fittedRouteRef.current = null;
+      return;
+    }
+    if (fittedRouteRef.current === route) return;
+    fittedRouteRef.current = route;
+
+    const { m, instance } = map;
+    if (route.mapSegments?.length) {
+      const bounds = new m.LatLngBounds();
+      for (const { nodes } of route.mapSegments) {
+        nodes.forEach((n) => bounds.extend(new m.LatLng(n.latitude, n.longitude)));
+      }
+      instance.setBounds(bounds);
+      return;
+    }
+
+    const firstMapped = route.nodes?.find((n) => hasCoordinates(n));
+    if (firstMapped) {
+      instance.setLevel(2);
+      instance.setCenter(new m.LatLng(firstMapped.latitude, firstMapped.longitude));
+    }
+  }, [map, route]);
+
+  useEffect(() => {
+    if (!map || !hasCoordinates(focusRequest?.anchor)) return;
+    const { m, instance } = map;
+    const { latitude, longitude } = focusRequest.anchor;
+    instance.setLevel(2);
+    instance.panTo(new m.LatLng(latitude, longitude));
+  }, [map, focusRequest]);
+
   useEffect(() => {
     if (!map) return;
     const { m, instance } = map;
@@ -68,7 +118,6 @@ export default function LiveMap({
         );
       });
     if (route?.mapSegments.length) {
-      const bounds = new m.LatLngBounds();
       for (const { nodes, highlightedException } of route.mapSegments) {
         const path = nodes.map((n) => new m.LatLng(n.latitude, n.longitude));
         overlays.push(
@@ -80,15 +129,13 @@ export default function LiveMap({
             strokeOpacity: 1,
           }),
         );
-        path.forEach((p) => bounds.extend(p));
       }
-      instance.setBounds(bounds);
     }
     if (route) {
       const mappedNodes = route.nodes.filter(
         (n) => Number.isFinite(n.latitude) && Number.isFinite(n.longitude),
       );
-      mappedNodes.slice(1, -1).forEach((node, index) => {
+      mappedNodes.slice(1, -1).forEach((node) => {
         const position = new m.LatLng(node.latitude, node.longitude);
 
         const marker = document.createElement('div');
@@ -112,12 +159,32 @@ export default function LiveMap({
         );
       });
     }
+    if (hasCoordinates(activeItem?.anchor)) {
+      const wrap = document.createElement('div');
+      wrap.className = 'portal-focus-overlay';
+      const ring = document.createElement('span');
+      ring.className = 'portal-focus-ring';
+      const badge = document.createElement('span');
+      badge.className = 'portal-focus-badge';
+      badge.textContent = activeItemLabel(activeItem);
+      wrap.append(ring, badge);
+      overlays.push(
+        new m.CustomOverlay({
+          map: instance,
+          position: new m.LatLng(activeItem.anchor.latitude, activeItem.anchor.longitude),
+          content: wrap,
+          xAnchor: 0.5,
+          yAnchor: 0.5,
+          zIndex: 20,
+        }),
+      );
+    }
     const resize = new ResizeObserver(() => instance.relayout());
     resize.observe(el.current);
     return () => {
       overlays.forEach((o) => o.setMap(null));
       resize.disconnect();
     };
-  }, [map, route, start, end, showEntrances, filter, routeColor, exceptionColor, onPick]);
+  }, [map, route, activeItem, start, end, showEntrances, filter, routeColor, exceptionColor, onPick]);
   return <div className="live-map" ref={el} />;
 }

@@ -1,5 +1,11 @@
 import { useEffect, useRef } from 'react';
 
+import { links } from '../campusGraph';
+import { BUILDING_NAMES } from '../portals';
+import { resolveRestrictionTargetLabel, scheduleStatusMessage, summarizeScheduleStatus } from '../schedule';
+
+const edgeNames = Object.fromEntries(links.map(edge => [edge.id, edge.name]));
+
 function modeSummaryLabel(route, modes, mode, avoid) {
   if (route?.exception_notice) return '대안 경로';
   if (route?.source === 'chat') return '챗봇 경로';
@@ -9,6 +15,8 @@ function modeSummaryLabel(route, modes, mode, avoid) {
 }
 
 export default function RoutePanel({
+  departure,
+  onDepartureChange,
   panelMode,
   setPanelMode,
   start,
@@ -64,6 +72,45 @@ export default function RoutePanel({
         : [];
   const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
 
+  const targetNames = {
+    ...BUILDING_NAMES,
+    ...edgeNames,
+    ...Object.fromEntries(Object.values(routeNames).map(node => [node.id, node.name])),
+  };
+  const notices = (
+    <>
+      {route && (
+        <div className="schedule-status" role="status">
+          {scheduleStatusMessage(summarizeScheduleStatus(route.edges))}
+        </div>
+      )}
+      {hasControlNotice && (
+        <section className="sidebar-card control-card" role="status" aria-label="통제 및 우회 안내">
+          <div className="card-header">
+            <span className="card-icon danger" aria-hidden="true">▲</span>
+            <strong>통제 · 우회 안내</strong>
+          </div>
+          {route?.exception_notice && (
+            <p className="card-body-text">{route.exception_notice}</p>
+          )}
+          {bypassedReasons.length > 0 && (
+            <ul className="control-reason-list">
+              {bypassedReasons.map((item, idx) => (
+                <li key={`${item.target_id || 'reason'}-${idx}`}>
+                  <span className="reason-dot" aria-hidden="true" />
+                  <div>
+                    <b>{item.reason}</b>
+                    {item.target_id && <small>{resolveRestrictionTargetLabel(item, targetNames)}</small>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+    </>
+  );
+
   return (
     <aside className="search-panel">
       <div className="panel-tabs" role="tablist" aria-label="길찾기 입력 방식">
@@ -109,6 +156,15 @@ export default function RoutePanel({
             {label}
           </button>
         ))}
+      </div>
+
+      <div className="departure-time">
+        <label htmlFor="departure">출발 시각 (KST)</label>
+        <button type="button" onClick={() => onDepartureChange('')} disabled={!departure}>
+          {departure ? '현재 시각으로 초기화' : '지금 출발'}
+        </button>
+        <input id="departure" type="datetime-local" value={departure}
+          onChange={event => onDepartureChange(event.target.value)} />
       </div>
 
       <div
@@ -354,30 +410,7 @@ export default function RoutePanel({
             </section>
           )}
 
-          {hasControlNotice && (
-            <section className="sidebar-card control-card" role="status" aria-label="통제 및 우회 안내">
-              <div className="card-header">
-                <span className="card-icon danger" aria-hidden="true">▲</span>
-                <strong>통제 · 우회 안내</strong>
-              </div>
-              {route?.exception_notice && (
-                <p className="card-body-text">{route.exception_notice}</p>
-              )}
-              {bypassedReasons.length > 0 && (
-                <ul className="control-reason-list">
-                  {bypassedReasons.map((item, idx) => (
-                    <li key={`${item.target_id || 'reason'}-${idx}`}>
-                      <span className="reason-dot" aria-hidden="true" />
-                      <div>
-                        <b>{item.reason}</b>
-                        {item.target_id && <small>{item.target_id}</small>}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          )}
+          {panelMode === 'manual' && notices}
         </div>
       </div>
 
@@ -400,6 +433,12 @@ export default function RoutePanel({
               >
                 요약 보기
               </button>
+            </div>
+          )}
+          {searched && (
+            <div className="chat-notices">
+              {!route && <strong>이동 가능한 경로 없음</strong>}
+              {notices}
             </div>
           )}
           <div className="panel-messages" aria-live="polite" aria-busy={busy}>

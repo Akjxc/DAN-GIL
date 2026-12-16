@@ -16,12 +16,13 @@ export async function requestPlaces(signal) {
 }
 
 export async function requestRoute(start, end, avoidStairs, signal, mode = 'shortest',
-  { excludedEdgeIds = [], allowExceptions = false } = {}) {
+  { excludedEdgeIds = [], allowExceptions = false, departureAt } = {}) {
   const response = await fetch('/api/routes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
     body: JSON.stringify({
+      departure_at: departureAt,
       start_node_id: start,
       end_node_id: end,
       metric: mode === 'shortest' ? 'distance' : mode === 'indoor' ? 'indoor_priority' : 'cost',

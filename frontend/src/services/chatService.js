@@ -1,4 +1,4 @@
-export async function sendChatMessage(message, messages = []) {
+export async function sendChatMessage(message, messages = [], { departureAt, signal } = {}) {
   const history = messages
     .filter(({ local }) => !local)
     .slice(-20)
@@ -12,7 +12,8 @@ export async function sendChatMessage(message, messages = []) {
     response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, history }),
+      signal,
+      body: JSON.stringify({ message, history, departure_at: departureAt }),
     });
   } catch {
     throw new Error("채팅 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");

@@ -9,7 +9,7 @@ from google.genai import errors, types
 from pydantic import Field
 
 from backend.restrictions import Restriction
-from backend.tools import TOOL_DECLARATIONS, RouteResult, StrictModel, Text, ToolExecutor
+from backend.tools import TOOL_DECLARATIONS, DepartureAt, RouteResult, StrictModel, Text, ToolExecutor
 
 #gpt가 만든 기본성격
 SYSTEM_INSTRUCTION = """
@@ -49,6 +49,7 @@ class ChatMessage(StrictModel):
 
 
 class ChatRequest(StrictModel):
+    departure_at: DepartureAt | None = None
     excluded_edge_ids: list[Text] = Field(default_factory=list)
     allow_exceptions: bool = Field(default=False, strict=True)
     message: str = Field(min_length=1, max_length=4000)
@@ -135,6 +136,8 @@ class RouteAgent:
                 if call.name == "find_route":
                     last_route = None
                 arguments = dict(call.args or {})
+                if call.name == "find_route":
+                    arguments["departure_at"] = request.departure_at
                 if call.name == "find_route" and not request.allow_exceptions:
                     arguments["allow_exceptions"] = False
                 result = executor.execute(call.name, arguments)
