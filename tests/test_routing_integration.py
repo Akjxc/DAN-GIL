@@ -48,6 +48,18 @@ class RoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(result["metric"], "cost")
         self.assertGreater(result["total_cost"], 0)
 
+    def test_dental_to_bear_avoids_stairs_via_engineering_elevator(self):
+        result = routes(RouteRequest(
+            start_node_id="dentalJc", end_node_id="bearStatue",
+            metric="cost", exclude_conditions=["stair"], allow_exceptions=True,
+        ))
+        self.assertEqual(result["status"], "ok")
+        path = [node["id"] for node in result["nodes"]]
+        self.assertEqual((path[0], path[-1]), ("dentalJc", "bearStatue"))
+        self.assertIn("engineering1Elevator", path)
+        self.assertEqual(len(result["edges"]), len(path) - 1)
+        self.assertNotIn("stair", [edge["condition"] for edge in result["edges"]])
+
     def test_missing_node_and_impossible_exclusions(self):
         arguments = {"start_node_id": "mainGate", "end_node_id": "softwareMediaF3Hall",
                      "exclude_kinds": ["outdoorPath", "indoorPath"], "exclude_conditions": []}
