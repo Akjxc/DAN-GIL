@@ -88,6 +88,8 @@ def health():
 
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(request: ChatRequest):
+    if request.route_edge_ids and not known_edge_ids(load_graph(), request.route_edge_ids):
+        raise HTTPException(status_code=400, detail={"code": "unknown_route_edge"})
     if request.excluded_edge_ids and not known_edge_ids(load_graph(), request.excluded_edge_ids):
         raise HTTPException(status_code=400, detail="제외 구간 ID가 올바르지 않습니다.")
     try:

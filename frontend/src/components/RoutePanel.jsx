@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import { allEdgeNames, links } from '../campusGraph';
+import { allEdgeNames, allNodesById, links } from '../campusGraph';
 import { BUILDING_NAMES } from '../portals';
 import {
   isReportsUnavailable,
@@ -57,6 +57,7 @@ export default function RoutePanel({
   route,
   noRouteInfo,
   routeNames,
+  blocksUnavailable = false,
 }) {
   const chatInputRef = useRef(null);
 
@@ -80,13 +81,14 @@ export default function RoutePanel({
       : noRouteInfo?.bypassed_reasons?.length
         ? noRouteInfo.bypassed_reasons
         : [];
-  const reportsUnavailable = isReportsUnavailable(route, noRouteInfo);
+  const reportsUnavailable = blocksUnavailable || isReportsUnavailable(route, noRouteInfo);
   const noRouteMessage = stripDuplicateReportsNotice(noRouteInfo?.message, reportsUnavailable);
   const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
 
   const targetNames = {
     ...BUILDING_NAMES,
     ...edgeNames,
+    ...Object.fromEntries(Object.values(allNodesById).map(node => [node.id, node.name])),
     ...Object.fromEntries(Object.values(routeNames).map(node => [node.id, node.name])),
   };
   const notices = (

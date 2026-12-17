@@ -7,12 +7,13 @@ tests; by default it calls the two functions in the team's routing module.
 import importlib
 import json
 import logging
+import re
 from typing import Annotated, Callable, Literal
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from backend.metrics import EdgeMeasurements, RouteMetrics, route_metrics
-from backend.reports import UNVERIFIED, StoreUnavailable, get_store, reports_disabled
+from backend.reports import UNVERIFIED, ReportRequest, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import Restriction, active_restrictions, affected_reasons, blocked_view, schedule_status, seoul_time
 
 logger = logging.getLogger(__name__)
@@ -105,11 +106,69 @@ class RouteResult(StrictModel):
         return self
 
 
+class ProposeReportArgs(StrictModel):
+    query: Text = Field(description="현재 발화에 있는 장소 표현을 그대로 복사하세요. ID를 생성하지 마세요.")
+    reason: Literal["폐쇄", "고장", "공사", "침수"]
+
+
+class ReportCandidate(ReportRequest):
+    label: Text
+    personal_edge_ids: list[Text]
+
+
+def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: list[str]):
+    """Only the graph supplies IDs. Route context ranks choices without hiding ambiguity."""
+    from backend.routing import load_graph, search_places
+
+    text = re.sub(r"\s+", "", message)
+    query = re.sub(r"\s+", "", args.query)
+    if query not in text or re.search(
+        r"[?？]|취소|아니|않|아냐|열렸|풀렸|해제|정상|복구|빼줘|제외|피해|맞아|인가|일까|나요|는지|니[.!]*$", text
+    ):
+        return []
+    evidence = {"폐쇄": r"막혔|막힘|막혀|폐쇄|통제|차단|통행불가",
+                "고장": r"고장|작동안|멈췄", "침수": r"침수|물에잠", "공사": "공사"}
+    if not re.search(evidence[args.reason], text):
+        return []
+    graph = load_graph()
+    route = set(route_edge_ids)
+    query = re.sub(r"(?<!\d)1공(?!학관)", "1공학관", query)
+    if query.isascii() and query not in graph:
+        return []
+    if query in {"이구간", "이길", "여기"}:
+        matches = []
+        edges = [(u, v) for u, v, data in graph.edges(data=True) if data["id"] in route]
+    else:
+        matches = search_places(query.replace("통로", "복도"), graph=graph)["matches"]
+        if not matches or len({p["building_id"] for p in matches}) > 1:
+            return []
+        # Place search defaults to entrances for building-only queries.
+        if any(p["kind"] == "entrance" for p in matches) and "입구" not in query and query not in graph:
+            return []
+        edges = []
+    candidates = []
+    for place in matches:
+        node = place["id"]
+        incident = [data["id"] for data in graph[node].values()]
+        candidates.append(ReportCandidate(target_type="node", target_id=node, label=place["name"],
+                                          reason=args.reason, personal_edge_ids=incident))
+        if place["kind"] == "hall" and "통로" in text:
+            edges.extend(graph.edges(node))
+    for u, v in edges:
+        edge_id = graph.edges[u, v]["id"]
+        candidates.append(ReportCandidate(
+            target_type="edge", target_id=edge_id, reason=args.reason,
+            label=f"{graph.nodes[u]['name']} ↔ {graph.nodes[v]['name']}", personal_edge_ids=[edge_id],
+        ))
+    return sorted(candidates, key=lambda item: route.isdisjoint(item.personal_edge_ids))
+
+
 ARGUMENT_MODELS = {
     "search_places": SearchPlacesArgs,
     "find_route": FindRouteArgs,
 }
 DESCRIPTIONS = {
+    "propose_report": "현재 사용자가 통행 장애를 알릴 때만 장소와 사유로 제보 후보를 조회합니다. 저장하지 않습니다.",
     "search_places": (
         "지도에서 선택 가능한 출입구와 주요 장소를 이름, 별칭, 층으로 검색합니다. "
         "건물과 층을 입력하면 해당 층의 출입구 후보를 찾습니다. "
@@ -137,7 +196,7 @@ TOOL_DECLARATIONS = [
         "description": DESCRIPTIONS[name],
         "parameters_json_schema": model.model_json_schema(),
     }
-    for name, model in ARGUMENT_MODELS.items()
+    for name, model in {**ARGUMENT_MODELS, "propose_report": ProposeReportArgs}.items()
 ]
 
 

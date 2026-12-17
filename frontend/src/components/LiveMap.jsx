@@ -96,7 +96,9 @@ export default function LiveMap({
   exceptionColor,
   pendingExcludedIds = [],
   activeChooserSegmentId = null,
+  blockMarkers = [],
   onPick,
+  onPickBlockMarker,
   onSelectPortal,
   onSelectSegment,
   onError,
@@ -105,8 +107,8 @@ export default function LiveMap({
   const fittedRouteRef = useRef(null);
   const overlaysRef = useRef([]);
   const listenersRef = useRef([]);
-  const callbacksRef = useRef({ onPick, onSelectPortal, onSelectSegment });
-  callbacksRef.current = { onPick, onSelectPortal, onSelectSegment };
+  const callbacksRef = useRef({ onPick, onPickBlockMarker, onSelectPortal, onSelectSegment });
+  callbacksRef.current = { onPick, onPickBlockMarker, onSelectPortal, onSelectSegment };
   const [map, setMap] = useState(null);
   const [zoomLevel, setZoomLevel] = useState(3);
 
@@ -536,6 +538,54 @@ export default function LiveMap({
       }
     }
 
+    for (const marker of blockMarkers) {
+      if (!Number.isFinite(marker.latitude) || !Number.isFinite(marker.longitude)) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = [
+        'kakao-block-marker',
+        marker.isBuildingLevel ? 'is-building-level' : '',
+        marker.count > 1 ? 'is-multi' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      btn.dataset.blockMarkerKey = marker.key;
+      btn.dataset.buildingLevel = marker.isBuildingLevel ? 'true' : 'false';
+      btn.dataset.targetIds = marker.items.map((i) => i.target_id).join(',');
+      btn.setAttribute('aria-label', marker.ariaLabel);
+
+      const icon = document.createElement('span');
+      icon.className = 'kakao-block-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML =
+        '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M8 2.2 14.2 13.2H1.8L8 2.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 6.1v3.3M8 11.4h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'kakao-block-text';
+      const title = document.createElement('span');
+      title.textContent = marker.shortLabel;
+      textWrap.appendChild(title);
+      if (marker.subLabel) {
+        const sub = document.createElement('span');
+        sub.className = 'kakao-block-sub';
+        sub.textContent = marker.subLabel;
+        textWrap.appendChild(sub);
+      }
+
+      btn.append(icon, textWrap);
+      btn.onclick = () => callbacksRef.current.onPickBlockMarker?.(marker);
+      overlays.push(
+        new m.CustomOverlay({
+          map: instance,
+          position: new m.LatLng(marker.latitude, marker.longitude),
+          content: btn,
+          xAnchor: 0.5,
+          yAnchor: 1,
+          zIndex: 30,
+        }),
+      );
+    }
+
     overlaysRef.current = overlays;
     listenersRef.current = listeners;
     const resize = new ResizeObserver(() => instance.relayout());
@@ -564,6 +614,7 @@ export default function LiveMap({
     exceptionColor,
     pendingExcludedIds,
     activeChooserSegmentId,
+    blockMarkers,
   ]);
 
   return <div className="live-map" ref={el} />;

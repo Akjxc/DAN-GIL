@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   allEdgeNames,
+  allEdges,
+  allEdgesById,
+  allNodes,
+  allNodesById,
+  buildingAnchors,
   places,
   byId,
   position,
@@ -12,8 +17,21 @@ import {
 } from './campusGraph';
 import LiveMap from './components/LiveMap';
 import PortalTimeline, { buildTimelineItems } from './components/PortalTimeline';
+import ReportDialog from './components/ReportDialog';
 import RoutePanel from './components/RoutePanel';
 import { buildPortals, hasCoordinates } from './portals';
+import {
+  blockKey,
+  BLOCKS_POLL_INTERVAL_MS,
+  filterActiveBlocks,
+  findRelevantNewBlocks,
+  formatExpiryTimeKst,
+  formatRemainingMinutes,
+  getBlockTrackingId,
+  getNextExpiryDelayMs,
+  groupBlockMarkers,
+  mergeReportIntoBlocks,
+} from './reports';
 import {
   buildRouteConditionsSnapshot,
   countSegmentSelectedEdges,
@@ -28,6 +46,7 @@ import {
 } from './segmentSelection';
 import { hasKakaoMapKey } from './services/mapService';
 import { sendChatMessage } from './services/chatService';
+import { fetchActiveBlocks, submitReport } from './services/reportService';
 import { requestPlaces, requestRoute } from './services/routeService';
 
 import {
@@ -65,10 +84,26 @@ export default function CampusExperience() {
   const [pendingExcludedIds, setPendingExcludedIds] = useState([]);
   const [appliedExcludedIds, setAppliedExcludedIds] = useState([]);
   const [chooserSegmentId, setChooserSegmentId] = useState(null);
+  const [rawBlocks, setRawBlocks] = useState([]);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const [blocksUnavailable, setBlocksUnavailable] = useState(false);
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [reportInitialTarget, setReportInitialTarget] = useState(null);
+  const [selectedBlockMarkerKey, setSelectedBlockMarkerKey] = useState(null);
+  const [reportFeedback, setReportFeedback] = useState('');
   const lastRouteConditionsRef = useRef(null);
   const chatRequest = useRef(null);
   const routeRequest = useRef(null);
   const routeRevision = useRef(0);
+  const blocksRequestRef = useRef(null);
+  const blocksSeqRef = useRef(0);
+  const handledAutoRerouteIdsRef = useRef(new Set());
+  const routeRef = useRef(route);
+  const searchedRef = useRef(searched);
+  const appliedExcludedIdsRef = useRef(appliedExcludedIds);
+  routeRef.current = route;
+  searchedRef.current = searched;
+  appliedExcludedIdsRef.current = appliedExcludedIds;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -197,6 +232,187 @@ export default function CampusExperience() {
       portals: buildPortals(nodes, edges),
     });
     setEditingRoute(false);
+  }
+
+  const activeBlocks = useMemo(
+    () => filterActiveBlocks(rawBlocks, clockNow),
+    [rawBlocks, clockNow],
+  );
+
+  const { markers: blockMarkers } = useMemo(
+    () =>
+      groupBlockMarkers(
+        activeBlocks,
+        { nodesById: allNodesById, edgesById: allEdgesById, buildingAnchors },
+        clockNow,
+      ),
+    [activeBlocks, clockNow],
+  );
+
+  const selectedBlockMarker = useMemo(
+    () => blockMarkers.find((m) => m.key === selectedBlockMarkerKey) || null,
+    [blockMarkers, selectedBlockMarkerKey],
+  );
+
+  useEffect(() => {
+    if (selectedBlockMarkerKey && !selectedBlockMarker) {
+      setSelectedBlockMarkerKey(null);
+    }
+  }, [selectedBlockMarkerKey, selectedBlockMarker]);
+
+  const rerouteWithCurrentConditions = useCallback(async ({ reason = 'sync' } = {}) => {
+    const conditions = lastRouteConditionsRef.current;
+    if (!conditions || !searchedRef.current) return;
+
+    routeRevision.current += 1;
+    const revision = routeRevision.current;
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    setBusy(false);
+    routeRequest.current?.abort();
+    const controller = new AbortController();
+    routeRequest.current = controller;
+    setRouteBusy(true);
+    setRouteError('');
+
+    try {
+      const result = await requestRoute(
+        conditions.start,
+        conditions.end,
+        conditions.avoid,
+        controller.signal,
+        conditions.mode,
+        {
+          departureAt: conditions.departureAt,
+          excludedEdgeIds: appliedExcludedIdsRef.current,
+        },
+      );
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      displayRoute(result, routeRef.current?.source || 'search');
+      if (reason === 'sync') {
+        setReportFeedback('실시간 통제 제보가 반영되어 경로를 다시 탐색했습니다.');
+      }
+    } catch (error) {
+      if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
+        setRouteError(
+          error instanceof TypeError
+            ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
+            : error.message,
+        );
+      }
+    } finally {
+      if (routeRequest.current === controller) {
+        routeRequest.current = null;
+        setRouteBusy(false);
+      }
+    }
+  }, []);
+
+  const refreshBlocks = useCallback(
+    async ({ allowAutoReroute = true } = {}) => {
+      blocksRequestRef.current?.abort();
+      const controller = new AbortController();
+      blocksRequestRef.current = controller;
+      blocksSeqRef.current += 1;
+      const seq = blocksSeqRef.current;
+
+      try {
+        const fetched = await fetchActiveBlocks(controller.signal);
+        if (controller.signal.aborted || seq !== blocksSeqRef.current) return;
+        const nowMs = Date.now();
+        const nextActive = filterActiveBlocks(fetched, nowMs);
+        setClockNow(nowMs);
+        setRawBlocks(nextActive);
+        setBlocksUnavailable(false);
+
+        if (allowAutoReroute && routeRef.current) {
+          const relevant = findRelevantNewBlocks(
+            nextActive,
+            routeRef.current,
+            handledAutoRerouteIdsRef.current,
+            nowMs,
+          );
+          if (relevant.length > 0) {
+            for (const block of relevant) {
+              handledAutoRerouteIdsRef.current.add(getBlockTrackingId(block));
+              handledAutoRerouteIdsRef.current.add(blockKey(block));
+            }
+            rerouteWithCurrentConditions({ reason: 'sync' });
+          }
+        }
+      } catch (error) {
+        if (controller.signal.aborted || seq !== blocksSeqRef.current) return;
+        setBlocksUnavailable(true);
+      } finally {
+        if (blocksRequestRef.current === controller) {
+          blocksRequestRef.current = null;
+        }
+      }
+    },
+    [rerouteWithCurrentConditions],
+  );
+
+  // Initial fetch, 20-second polling, and visibilitychange sync
+  useEffect(() => {
+    refreshBlocks({ allowAutoReroute: true });
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshBlocks({ allowAutoReroute: true });
+      }
+    }, BLOCKS_POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshBlocks({ allowAutoReroute: true });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      blocksRequestRef.current?.abort();
+    };
+  }, [refreshBlocks]);
+
+  // Client-side expiry guard: remove expired markers promptly and reconcile with server
+  useEffect(() => {
+    const delay = getNextExpiryDelayMs(activeBlocks, Date.now());
+    if (delay == null) return undefined;
+    const timerId = window.setTimeout(() => {
+      setClockNow(Date.now());
+      refreshBlocks({ allowAutoReroute: false });
+    }, Math.min(delay, 2_147_483_647));
+    return () => window.clearTimeout(timerId);
+  }, [activeBlocks, refreshBlocks]);
+
+  const openReportDialog = (initialTarget = null) => {
+    setSelected(null);
+    setSelectedBlockMarkerKey(null);
+    setReportInitialTarget(initialTarget);
+    setReportDialogOpen(true);
+  };
+
+  async function handleSubmitReport(payload) {
+    const created = await submitReport(payload);
+    blocksRequestRef.current?.abort();
+    blocksRequestRef.current = null;
+    blocksSeqRef.current += 1;
+
+    const nowMs = Date.now();
+    handledAutoRerouteIdsRef.current.add(getBlockTrackingId(created));
+    handledAutoRerouteIdsRef.current.add(blockKey(created));
+    setClockNow(nowMs);
+    setRawBlocks((prev) => mergeReportIntoBlocks(prev, created, nowMs));
+    setBlocksUnavailable(false);
+    setReportDialogOpen(false);
+    setReportInitialTarget(null);
+    setReportFeedback('실시간 통제 제보가 등록되었습니다 (2시간 후 자동 만료).');
+
+    if (searchedRef.current) {
+      await rerouteWithCurrentConditions({ reason: 'submit' });
+    }
+    return created;
   }
 
   const timelineItems = buildTimelineItems(route, routeNames);
@@ -506,9 +722,13 @@ export default function CampusExperience() {
     const revision = routeRevision.current;
     setMessages((m) => [...m, { role: 'user', text }]);
     try {
+      const routeEdgeIds = (route?.edges || [])
+        .map((edge) => edge?.id)
+        .filter((id) => typeof id === 'string' && Object.hasOwn(allEdgesById, id));
       const answer = await sendChatMessage(text, messages, {
         departureAt,
         excludedEdgeIds: appliedExcludedIds,
+        routeEdgeIds,
         signal: controller.signal,
       });
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
@@ -594,6 +814,7 @@ export default function CampusExperience() {
             route,
             noRouteInfo,
             routeNames,
+            blocksUnavailable,
           }}
           onDepartureChange={(value) => choose(setDeparture, value)}
           onStartChange={(value) => choose(setStart, value)}
@@ -619,19 +840,35 @@ export default function CampusExperience() {
               <span>단국대학교 죽전캠퍼스</span>
               <span className="map-kind">{live ? '카카오맵' : '좌표 기반 캠퍼스맵'}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (hasKakaoMapKey()) setLive((v) => !v);
-                else {
-                  setMapError(
-                    '카카오 지도를 사용하려면 frontend/.env에 VITE_KAKAO_MAP_KEY를 설정해 주세요.',
-                  );
-                }
-              }}
-            >
-              {live ? '캠퍼스맵 보기' : '카카오맵 보기'} ↗
-            </button>
+            <div className="map-toolbar-actions">
+              <button
+                type="button"
+                className="report-open-btn"
+                onClick={() => openReportDialog(null)}
+              >
+                <span className="report-btn-icon" aria-hidden="true">▲</span>
+                <span>통제 제보</span>
+                {activeBlocks.length > 0 && (
+                  <span className="report-active-count" aria-label={`활성 통제 ${activeBlocks.length}건`}>
+                    {activeBlocks.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="map-mode-toggle-btn"
+                onClick={() => {
+                  if (hasKakaoMapKey()) setLive((v) => !v);
+                  else {
+                    setMapError(
+                      '카카오 지도를 사용하려면 frontend/.env에 VITE_KAKAO_MAP_KEY를 설정해 주세요.',
+                    );
+                  }
+                }}
+              >
+                {live ? '캠퍼스맵 보기' : '카카오맵 보기'} ↗
+              </button>
+            </div>
           </div>
           <div
             className={[
@@ -652,8 +889,16 @@ export default function CampusExperience() {
                 edgeNames={allEdgeNames}
                 pendingExcludedIds={pendingExcludedIds}
                 activeChooserSegmentId={chooserSegmentId}
+                blockMarkers={blockMarkers}
                 {...{ route, start, end, showEntrances, filter }}
-                onPick={setSelected}
+                onPick={(id) => {
+                  setSelectedBlockMarkerKey(null);
+                  setSelected(id);
+                }}
+                onPickBlockMarker={(marker) => {
+                  setSelected(null);
+                  setSelectedBlockMarkerKey((prev) => (prev === marker.key ? null : marker.key));
+                }}
                 onSelectSegment={handleSelectSegment}
                 onSelectPortal={(portalKey) => {
                   const match = timelineItems.find((t) => t.key === portalKey);
@@ -1251,6 +1496,90 @@ export default function CampusExperience() {
                       );
                     })
                   )}
+                  {blockMarkers.map((marker) => {
+                    const p = position(marker);
+                    const isSelectedMarker = selectedBlockMarkerKey === marker.key;
+                    const labelWidth = Math.max(
+                      96,
+                      Math.min(220, Array.from(marker.shortLabel).length * 9.6 + 34),
+                    );
+                    const subHeight = marker.subLabel ? 13 : 0;
+                    const boxHeight = 26 + subHeight;
+                    return (
+                      <g
+                        key={marker.key}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={marker.ariaLabel}
+                        className={`svg-block-marker${marker.isBuildingLevel ? ' is-building-level' : ''}${isSelectedMarker ? ' is-selected' : ''}`}
+                        data-block-marker-key={marker.key}
+                        data-building-level={marker.isBuildingLevel ? 'true' : 'false'}
+                        data-target-ids={marker.items.map((item) => item.target_id).join(',')}
+                        transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
+                        onClick={() => {
+                          setSelected(null);
+                          setSelectedBlockMarkerKey((prev) =>
+                            prev === marker.key ? null : marker.key,
+                          );
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelected(null);
+                            setSelectedBlockMarkerKey((prev) =>
+                              prev === marker.key ? null : marker.key,
+                            );
+                          }
+                        }}
+                      >
+                        <title>{marker.ariaLabel}</title>
+                        <circle r="16" fill="rgba(220, 38, 38, 0.16)" />
+                        <circle r="7.5" fill="#dc2626" stroke="#ffffff" strokeWidth="2.2" />
+                        <g
+                          transform={`translate(${-labelWidth / 2}, ${-(boxHeight + 14)})`}
+                          filter="url(#pin-shadow)"
+                        >
+                          <rect
+                            x="0"
+                            y="0"
+                            width={labelWidth}
+                            height={boxHeight}
+                            rx="11"
+                            fill="#dc2626"
+                            stroke={isSelectedMarker ? '#172033' : '#ffffff'}
+                            strokeWidth={isSelectedMarker ? '2' : '1.6'}
+                          />
+                          <g transform={`translate(9, ${boxHeight / 2 - 6})`}>
+                            <path
+                              d="M6 1.2 11.2 10.6H0.8L6 1.2Z"
+                              fill="none"
+                              stroke="#ffffff"
+                              strokeWidth="1.4"
+                              strokeLinejoin="round"
+                            />
+                            <path
+                              d="M6 4.6v2.6M6 8.9h0.01"
+                              stroke="#ffffff"
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                            />
+                          </g>
+                          <text
+                            x="26"
+                            y={marker.subLabel ? 13.5 : boxHeight / 2 + 0.5}
+                            className="svg-block-marker-title"
+                          >
+                            {marker.shortLabel}
+                          </text>
+                          {marker.subLabel && (
+                            <text x="26" y="27" className="svg-block-marker-sub">
+                              {marker.subLabel}
+                            </text>
+                          )}
+                        </g>
+                      </g>
+                    );
+                  })}
                 </svg>
               </div>
             )}
@@ -1389,6 +1718,50 @@ export default function CampusExperience() {
                 />
               </div>
             )}
+            {selectedBlockMarker && (
+              <div
+                className="block-detail-card"
+                role="region"
+                aria-label="활성 통제 제보 상세"
+                data-block-detail-key={selectedBlockMarker.key}
+              >
+                <button
+                  type="button"
+                  className="close-card"
+                  aria-label="통제 상세 닫기"
+                  onClick={() => setSelectedBlockMarkerKey(null)}
+                >
+                  ×
+                </button>
+                <span className="eyebrow danger">
+                  {selectedBlockMarker.isBuildingLevel ? 'BUILDING-LEVEL REPORT' : 'LIVE REPORT'}
+                </span>
+                <h3>
+                  {selectedBlockMarker.isBuildingLevel
+                    ? `${selectedBlockMarker.buildingName || '건물'} 실시간 통제`
+                    : selectedBlockMarker.items[0]?.targetName || '실시간 통제'}
+                </h3>
+                {selectedBlockMarker.isBuildingLevel && (
+                  <p className="block-detail-note">
+                    실내 좌표가 없는 시설은 건물 단위로 표시됩니다.
+                  </p>
+                )}
+                <ul className="block-detail-list">
+                  {selectedBlockMarker.items.map((item) => (
+                    <li key={item.id || blockKey(item)}>
+                      <div className="block-detail-item-head">
+                        <span className="block-reason-pill">{item.reason}</span>
+                        <strong>{item.targetName}</strong>
+                      </div>
+                      <small>
+                        <code>{item.target_id}</code> · 만료 {formatExpiryTimeKst(item.expires_at)} (
+                        {formatRemainingMinutes(item.expires_at, clockNow)})
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {selectedPlace && (
               <div className="place-card">
                 <button
@@ -1404,28 +1777,37 @@ export default function CampusExperience() {
                 </span>
                 <h3>{selectedPlace.name}</h3>
                 <p>{selectedPlace.floor != null ? `${selectedPlace.floor}층 · ` : ''}사용자 제공 좌표</p>
-                {selectablePlace && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        choose(setStart, selected);
-                        setSelected(null);
-                      }}
-                    >
-                      출발지로
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        choose(setEnd, selected);
-                        setSelected(null);
-                      }}
-                    >
-                      도착지로
-                    </button>
-                  </div>
-                )}
+                <div className="place-card-actions">
+                  {selectablePlace && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          choose(setStart, selected);
+                          setSelected(null);
+                        }}
+                      >
+                        출발지로
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          choose(setEnd, selected);
+                          setSelected(null);
+                        }}
+                      >
+                        도착지로
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="place-report-btn"
+                    onClick={() => openReportDialog({ target_type: 'node', target_id: selected })}
+                  >
+                    통제 제보
+                  </button>
+                </div>
               </div>
             )}
             <div className="map-caption">
@@ -1470,9 +1852,22 @@ export default function CampusExperience() {
               <i className="legend-route" aria-hidden="true" /> 실외 보행
               <i className="legend-indoor" aria-hidden="true" /> 실내 개략
               <i className="legend-elevator" aria-hidden="true" /> 수직 이동
+              <i className="legend-block" aria-hidden="true" /> 통제
               <i className="legend-dot" aria-hidden="true" /> 출입구
             </span>
           </div>
+          {reportFeedback && (
+            <div className="map-feedback report-feedback" role="status">
+              {reportFeedback}
+              <button
+                type="button"
+                onClick={() => setReportFeedback('')}
+                aria-label="제보 알림 닫기"
+              >
+                ×
+              </button>
+            </div>
+          )}
           {mapError && (
             <div className="map-feedback" role="status">
               {mapError}
@@ -1483,6 +1878,21 @@ export default function CampusExperience() {
           )}
         </main>
       </div>
+      <ReportDialog
+        open={reportDialogOpen}
+        initialTarget={reportInitialTarget}
+        nodes={allNodes}
+        nodesById={allNodesById}
+        edges={allEdges}
+        edgesById={allEdgesById}
+        route={route}
+        activeBlocks={activeBlocks}
+        onClose={() => {
+          setReportDialogOpen(false);
+          setReportInitialTarget(null);
+        }}
+        onSubmitReport={handleSubmitReport}
+      />
     </div>
   );
 }

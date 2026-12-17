@@ -1,4 +1,5 @@
 import campus from '../../data/campus.json';
+import { buildBuildingAnchors } from './reports.js';
 import {
   buildRouteSegments,
   buildRouteVisualModel,
@@ -10,9 +11,32 @@ import {
 
 const dataModules = import.meta.glob('../../data/*.json', { eager: true });
 
+const allNodesMap = new Map();
+for (const mod of Object.values(dataModules)) {
+  const list = Array.isArray(mod?.default?.nodes) ? mod.default.nodes : [];
+  for (const node of list) {
+    if (!node?.id) continue;
+    allNodesMap.set(node.id, { ...allNodesMap.get(node.id), ...node });
+  }
+}
+
+const allEdgesMap = new Map();
+for (const mod of Object.values(dataModules)) {
+  const list = Array.isArray(mod?.default?.edges) ? mod.default.edges : [];
+  for (const edge of list) {
+    if (!edge?.id || allEdgesMap.has(edge.id)) continue;
+    allEdgesMap.set(edge.id, edge);
+  }
+}
+
+export const allNodes = Array.from(allNodesMap.values());
+export const allNodesById = Object.fromEntries(allNodesMap.entries());
+export const allEdges = Array.from(allEdgesMap.values());
+export const allEdgesById = Object.fromEntries(allEdgesMap.entries());
+export const buildingAnchors = buildBuildingAnchors(allNodes);
+
 export const allEdgeNames = Object.fromEntries(
-  Object.values(dataModules)
-    .flatMap((mod) => (Array.isArray(mod?.default?.edges) ? mod.default.edges : []))
+  allEdges
     .filter((edge) => edge?.id && edge?.name)
     .map((edge) => [edge.id, edge.name]),
 );

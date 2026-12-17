@@ -12,7 +12,9 @@ from google.genai import types
 from google.genai import errors
 
 from backend.agent import AgentUnavailable, ChatRequest, RouteAgent, run_chat
+from backend.graph import load_graph
 from backend.main import app, routes
+from backend.restrictions import known_edge_ids
 from backend.tools import FindRouteArgs, ToolExecutor
 
 
@@ -303,6 +305,106 @@ class AgentTests(unittest.TestCase):
         ]), executor)
         self.assertEqual([c.role for c in captured[0]["contents"]], ["user", "model", "user"])
         self.assertIsNone(reply.route)
+
+
+class ReportIntentTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+        self.enterContext(patch.dict("os.environ", {"GEMINI_API_KEY": "test", "GEMINI_MODEL": "fake"}))
+        sdk = self.enterContext(patch("backend.agent.genai.Client"))
+        self.generate = sdk.return_value.__enter__.return_value.models.generate_content
+        self.store = self.enterContext(patch("backend.main.get_store"))
+        self.tool_store = self.enterContext(patch("backend.tools.get_store"))
+
+    def tearDown(self):
+        self.store.assert_not_called()
+        self.tool_store.assert_not_called()
+
+    def propose(self, message, query, reason="폐쇄", **context):
+        self.generate.return_value = calls_response(("propose_report", {"query": query, "reason": reason}))
+        return self.client.post("/api/chat", json={"message": message, **context}).raise_for_status().json()
+
+    def test_route_context_does_not_override_departure_or_personal_exclusions(self):
+        agent, executor, _, handler = setup_agent([
+            calls_response(("search_places", {"query": "장소"})),
+            calls_response(("find_route", {**ARGS, "departure_at": "2026-12-18T11:00:00+09:00"})),
+            text_response("경로"),
+        ])
+        request = ChatRequest(message="다시 찾아줘", route_edge_ids=["engineering1F4HallToEntrance"],
+                              excluded_edge_ids=["engineering1F4HallToStair"],
+                              departure_at="2026-12-17T19:00:00+09:00")
+        self.assertEqual(agent.chat(request, executor).status, "route")
+        self.assertEqual(handler.call_args.kwargs["departure_at"], request.departure_at)
+        self.assertEqual(handler.call_args.kwargs["excluded_edge_ids"], request.excluded_edge_ids)
+
+    def test_single_context_edge_is_resolved_from_graph(self):
+        edge = "engineering1F4HallToEntrance"
+        reply = self.propose("이 구간 막혔어", "이 구간", route_edge_ids=[edge])
+        candidate, = reply["report_candidates"]
+        self.assertEqual((candidate["target_type"], candidate["target_id"]), ("edge", edge))
+
+    def test_hall_and_incident_edges_require_clarification(self):
+        edge = "engineering1F4HallToEntrance"
+        reply = self.propose("1공 4층 통로 막혔어", "1공 4층 통로", route_edge_ids=[edge],
+                             excluded_edge_ids=["engineering1F4HallToStair"],
+                             departure_at="2026-12-17T19:00:00+09:00")
+        self.assertEqual(reply["status"], "report_clarification")
+        choices = reply["report_candidates"]
+        self.assertEqual([item["target_id"] for item in choices[:2]], ["engineering1F4Hall", edge])
+        graph = load_graph()
+        self.assertEqual(len(choices), 4)
+        for item in choices:
+            self.assertEqual(item["reason"], "폐쇄")
+            self.assertTrue(known_edge_ids(graph, item["personal_edge_ids"]))
+            if item["target_type"] == "node":
+                self.assertIn(item["target_id"], graph)
+            else:
+                self.assertEqual(item["personal_edge_ids"], [item["target_id"]])
+
+    def test_elevator_repeated_requests_only_return_candidates(self):
+        for _ in range(2):
+            reply = self.propose("1공 엘리베이터 고장났어", "1공 엘리베이터", "고장")
+            self.assertEqual(reply["status"], "report_candidate")
+            candidate, = reply["report_candidates"]
+            self.assertEqual((candidate["target_type"], candidate["target_id"], candidate["reason"]),
+                             ("node", "engineering1Elevator", "고장"))
+            self.assertEqual(set(candidate["personal_edge_ids"]),
+                             {edge["id"] for edge in load_graph()["engineering1Elevator"].values()})
+
+    def test_model_cannot_force_proposal_for_ambiguous_or_non_report_messages(self):
+        for message, query, reason in [
+            ("공학관 3층 복도 막혔어", "공학관 3층 복도", "폐쇄"),
+            ("1공 엘리베이터 고장난 거 아니야", "1공 엘리베이터", "고장"),
+            ("아까 막혔던 1공 4층 통로 이제 열렸어", "1공 4층 통로", "폐쇄"),
+            ("1공 엘리베이터 고장 났어?", "1공 엘리베이터", "고장"),
+            ("아니야, 제보 취소할래", "1공 엘리베이터", "고장"),
+            ("이 경로에서 1공 4층 계단 구간만 빼줘", "1공 4층 계단", "폐쇄"),
+            ("engineering1Fake 막혔어", "engineering1Fake", "폐쇄"),
+            ("1공 엘리베이터 고장났어", "1공", "고장"),
+            ("1공 99층 통로 막혔어", "1공 99층 통로", "폐쇄"),
+            ("여기 막혔어", "제1공학관 4층 복도", "폐쇄"),
+        ]:
+            with self.subTest(message=message):
+                reply = self.propose(message, query, reason)
+                self.assertEqual((reply["status"], reply["report_candidates"]), ("reply", []))
+
+    def test_unknown_route_edge_and_model_injected_id(self):
+        response = self.client.post("/api/chat", json={"message": "여기 막혔어", "route_edge_ids": ["fake"]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"]["code"], "unknown_route_edge")
+        self.generate.assert_not_called()
+        self.generate.return_value = calls_response(("propose_report", {
+            "query": "1공 엘리베이터", "reason": "고장", "target_id": "fake",
+        }))
+        reply = self.client.post("/api/chat", json={"message": "1공 엘리베이터 고장났어"}).json()
+        self.assertEqual(reply["error_code"], "invalid_report_arguments")
+        self.assertEqual(reply["report_candidates"], [])
+
+    def test_provider_timeout_never_submits(self):
+        self.generate.side_effect = httpx.ReadTimeout("timeout")
+        response = self.client.post("/api/chat", json={"message": "1공 엘리베이터 고장났어"})
+        self.assertEqual(response.status_code, 504)
+        self.assertEqual(response.json()["detail"]["code"], "ai_timeout")
 
 
 class ApiTests(unittest.TestCase):

@@ -1,6 +1,10 @@
 import { normalizeEdgeIds } from "../segmentSelection.js";
 
-export async function sendChatMessage(message, messages = [], { departureAt, excludedEdgeIds = [], signal } = {}) {
+export async function sendChatMessage(
+  message,
+  messages = [],
+  { departureAt, excludedEdgeIds = [], routeEdgeIds = [], signal } = {},
+) {
   const history = messages
     .filter(({ local }) => !local)
     .slice(-20)
@@ -10,6 +14,7 @@ export async function sendChatMessage(message, messages = [], { departureAt, exc
     }));
 
   const normalizedExcluded = normalizeEdgeIds(excludedEdgeIds);
+  const normalizedRouteEdges = normalizeEdgeIds(routeEdgeIds);
   let response;
   try {
     response = await fetch("/api/chat", {
@@ -21,6 +26,7 @@ export async function sendChatMessage(message, messages = [], { departureAt, exc
         history,
         departure_at: departureAt,
         excluded_edge_ids: normalizedExcluded,
+        route_edge_ids: normalizedRouteEdges,
       }),
     });
   } catch {
