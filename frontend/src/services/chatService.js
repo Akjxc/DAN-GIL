@@ -1,4 +1,6 @@
-export async function sendChatMessage(message, messages = [], { departureAt, signal } = {}) {
+import { normalizeEdgeIds } from "../segmentSelection.js";
+
+export async function sendChatMessage(message, messages = [], { departureAt, excludedEdgeIds = [], signal } = {}) {
   const history = messages
     .filter(({ local }) => !local)
     .slice(-20)
@@ -7,13 +9,19 @@ export async function sendChatMessage(message, messages = [], { departureAt, sig
       content: Array.from(text).slice(0, 4000).join(""),
     }));
 
+  const normalizedExcluded = normalizeEdgeIds(excludedEdgeIds);
   let response;
   try {
     response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal,
-      body: JSON.stringify({ message, history, departure_at: departureAt }),
+      body: JSON.stringify({
+        message,
+        history,
+        departure_at: departureAt,
+        excluded_edge_ids: normalizedExcluded,
+      }),
     });
   } catch {
     throw new Error("채팅 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");

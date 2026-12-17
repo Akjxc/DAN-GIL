@@ -1,3 +1,5 @@
+import { normalizeEdgeIds } from '../segmentSelection.js';
+
 export async function requestPlaces(signal) {
   const response = await fetch('/api/places?endpoints_only=true', { signal });
   if (!response.ok) throw new Error('실내 장소 목록을 불러오지 못했습니다.');
@@ -27,7 +29,7 @@ export async function requestRoute(start, end, avoidStairs, signal, mode = 'shor
       end_node_id: end,
       metric: mode === 'shortest' ? 'distance' : mode === 'indoor' ? 'indoor_priority' : 'cost',
       exclude_conditions: avoidStairs ? ['stair'] : [],
-      excluded_edge_ids: excludedEdgeIds,
+      excluded_edge_ids: normalizeEdgeIds(excludedEdgeIds),
       allow_exceptions: allowExceptions === true,
     }),
   });

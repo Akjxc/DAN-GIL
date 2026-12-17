@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import { links } from '../campusGraph';
+import { allEdgeNames, links } from '../campusGraph';
 import { BUILDING_NAMES } from '../portals';
 import {
   isReportsUnavailable,
@@ -11,7 +11,10 @@ import {
   summarizeScheduleStatus,
 } from '../schedule';
 
-const edgeNames = Object.fromEntries(links.map(edge => [edge.id, edge.name]));
+const edgeNames = {
+  ...Object.fromEntries(links.map(edge => [edge.id, edge.name])),
+  ...allEdgeNames,
+};
 
 function modeSummaryLabel(route, modes, mode, avoid) {
   if (route?.exception_notice) return '대안 경로';

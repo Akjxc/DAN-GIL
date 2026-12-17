@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  allEdgeNames,
   places,
   byId,
   position,
@@ -13,6 +14,18 @@ import LiveMap from './components/LiveMap';
 import PortalTimeline, { buildTimelineItems } from './components/PortalTimeline';
 import RoutePanel from './components/RoutePanel';
 import { buildPortals, hasCoordinates } from './portals';
+import {
+  buildRouteConditionsSnapshot,
+  countSegmentSelectedEdges,
+  describeSegmentLabel,
+  getSegmentEdgeOptions,
+  isSegmentSelected,
+  isStaleRevision,
+  mergeExcludedEdgeIds,
+  resolveChatRouteConditions,
+  shouldShowExclusionBar,
+  toggleEdgeId,
+} from './segmentSelection';
 import { hasKakaoMapKey } from './services/mapService';
 import { sendChatMessage } from './services/chatService';
 import { requestPlaces, requestRoute } from './services/routeService';
@@ -49,6 +62,10 @@ export default function CampusExperience() {
   const [placesError, setPlacesError] = useState('');
   const [departure, setDeparture] = useState('');
   const departureAt = formatKstDepartureAt(departure);
+  const [pendingExcludedIds, setPendingExcludedIds] = useState([]);
+  const [appliedExcludedIds, setAppliedExcludedIds] = useState([]);
+  const [chooserSegmentId, setChooserSegmentId] = useState(null);
+  const lastRouteConditionsRef = useRef(null);
   const chatRequest = useRef(null);
   const routeRequest = useRef(null);
   const routeRevision = useRef(0);
@@ -142,6 +159,8 @@ export default function CampusExperience() {
     setFocusRequest(null);
     setHoveredNodeId(null);
     setFocusedNodeId(null);
+    setPendingExcludedIds([]);
+    setChooserSegmentId(null);
     pendingScrollAnchorRef.current = null;
   };
 
@@ -156,6 +175,7 @@ export default function CampusExperience() {
     setFocusRequest(null);
     setHoveredNodeId(null);
     setFocusedNodeId(null);
+    setChooserSegmentId(null);
     pendingScrollAnchorRef.current = null;
     setZoom(1);
     setSearched(true);
@@ -181,6 +201,46 @@ export default function CampusExperience() {
 
   const timelineItems = buildTimelineItems(route, routeNames);
   const activeTimelineItem = timelineItems.find((item) => item.key === activePortalKey) || null;
+  const activeChooserSegment = useMemo(
+    () => (route?.mapSegments || []).find((seg) => seg.id === chooserSegmentId) || null,
+    [route, chooserSegmentId],
+  );
+  const chooserEdgeOptions = useMemo(
+    () =>
+      activeChooserSegment
+        ? getSegmentEdgeOptions(activeChooserSegment, route, allEdgeNames, routeNames)
+        : [],
+    [activeChooserSegment, route, routeNames],
+  );
+  const nextExcludedIds = useMemo(
+    () => mergeExcludedEdgeIds(appliedExcludedIds, pendingExcludedIds),
+    [appliedExcludedIds, pendingExcludedIds],
+  );
+  const showExclusionBar = shouldShowExclusionBar(pendingExcludedIds, appliedExcludedIds);
+
+  useEffect(() => {
+    if (!chooserSegmentId) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setChooserSegmentId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chooserSegmentId]);
+
+  function handleSelectSegment(segment) {
+    if (!segment?.edgeIds?.length) return;
+    setSelected(null);
+    if (segment.edgeIds.length === 1) {
+      setChooserSegmentId(null);
+      setPendingExcludedIds((prev) => toggleEdgeId(prev, segment.edgeIds[0]));
+      return;
+    }
+    setChooserSegmentId((prev) => (prev === segment.id ? null : segment.id));
+  }
+
+  function handleTogglePendingEdge(edgeId) {
+    setPendingExcludedIds((prev) => toggleEdgeId(prev, edgeId));
+  }
 
   useEffect(() => {
     if (live || !mapScrollRef.current) return undefined;
@@ -265,16 +325,30 @@ export default function CampusExperience() {
   }
 
   async function search() {
+    const conditions = buildRouteConditionsSnapshot({
+      start,
+      end,
+      mode,
+      indoorAvoidStairs,
+      avoid,
+      departure,
+      departureAt,
+    });
+    lastRouteConditionsRef.current = conditions;
     clear();
+    const revision = routeRevision.current;
     const controller = new AbortController();
     routeRequest.current = controller;
     setRouteBusy(true);
     try {
-      const result = await requestRoute(start, end, avoid, controller.signal, mode, { departureAt });
-      if (controller.signal.aborted) return;
+      const result = await requestRoute(start, end, avoid, controller.signal, mode, {
+        departureAt,
+        excludedEdgeIds: appliedExcludedIds,
+      });
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
       displayRoute(result, 'search');
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
         setRouteError(
           error instanceof TypeError
             ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
@@ -282,7 +356,136 @@ export default function CampusExperience() {
         );
       }
     } finally {
-      if (!controller.signal.aborted) {
+      if (routeRequest.current === controller) {
+        routeRequest.current = null;
+        setRouteBusy(false);
+      }
+    }
+  }
+
+  async function applyExclusions() {
+    if (pendingExcludedIds.length === 0) return;
+    const targetExcludedIds = mergeExcludedEdgeIds(appliedExcludedIds, pendingExcludedIds);
+    const conditions =
+      lastRouteConditionsRef.current ||
+      buildRouteConditionsSnapshot({
+        start,
+        end,
+        mode,
+        indoorAvoidStairs,
+        avoid,
+        departure,
+        departureAt,
+      });
+    lastRouteConditionsRef.current = conditions;
+
+    routeRevision.current += 1;
+    const revision = routeRevision.current;
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    setBusy(false);
+    routeRequest.current?.abort();
+    const controller = new AbortController();
+    routeRequest.current = controller;
+    setRouteBusy(true);
+    setRouteError('');
+
+    try {
+      const result = await requestRoute(
+        conditions.start,
+        conditions.end,
+        conditions.avoid,
+        controller.signal,
+        conditions.mode,
+        {
+          departureAt: conditions.departureAt,
+          excludedEdgeIds: targetExcludedIds,
+        },
+      );
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      setAppliedExcludedIds(targetExcludedIds);
+      setPendingExcludedIds([]);
+      setChooserSegmentId(null);
+      displayRoute(result, route?.source || 'search');
+    } catch (error) {
+      if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
+        setRouteError(
+          error instanceof TypeError
+            ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
+            : error.message,
+        );
+      }
+    } finally {
+      if (routeRequest.current === controller) {
+        routeRequest.current = null;
+        setRouteBusy(false);
+      }
+    }
+  }
+
+  async function resetExclusions() {
+    setChooserSegmentId(null);
+    if (appliedExcludedIds.length === 0) {
+      setPendingExcludedIds([]);
+      return;
+    }
+
+    const conditions =
+      lastRouteConditionsRef.current ||
+      buildRouteConditionsSnapshot({
+        start,
+        end,
+        mode,
+        indoorAvoidStairs,
+        avoid,
+        departure,
+        departureAt,
+      });
+
+    routeRevision.current += 1;
+    const revision = routeRevision.current;
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    setBusy(false);
+    routeRequest.current?.abort();
+    const controller = new AbortController();
+    routeRequest.current = controller;
+    setRouteBusy(true);
+    setRouteError('');
+
+    setStart(conditions.start);
+    setEnd(conditions.end);
+    setMode(conditions.mode);
+    setIndoorAvoidStairs(conditions.indoorAvoidStairs);
+    setDeparture(conditions.departure);
+
+    try {
+      const result = await requestRoute(
+        conditions.start,
+        conditions.end,
+        conditions.avoid,
+        controller.signal,
+        conditions.mode,
+        {
+          departureAt: conditions.departureAt,
+          excludedEdgeIds: [],
+        },
+      );
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      setAppliedExcludedIds([]);
+      setPendingExcludedIds([]);
+      setChooserSegmentId(null);
+      displayRoute(result, 'search');
+    } catch (error) {
+      if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
+        setRouteError(
+          error instanceof TypeError
+            ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
+            : error.message,
+        );
+      }
+    } finally {
+      if (routeRequest.current === controller) {
         routeRequest.current = null;
         setRouteBusy(false);
       }
@@ -295,6 +498,7 @@ export default function CampusExperience() {
     const text = input.trim();
     setInput('');
     routeRequest.current?.abort();
+    routeRequest.current = null;
     setRouteBusy(false);
     const controller = new AbortController();
     chatRequest.current = controller;
@@ -302,13 +506,29 @@ export default function CampusExperience() {
     const revision = routeRevision.current;
     setMessages((m) => [...m, { role: 'user', text }]);
     try {
-      const answer = await sendChatMessage(text, messages, { departureAt, signal: controller.signal });
-      if (revision !== routeRevision.current) return;
+      const answer = await sendChatMessage(text, messages, {
+        departureAt,
+        excludedEdgeIds: appliedExcludedIds,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
       setMessages((m) => [...m, { role: 'bot', text: answer.message, local: answer.status === 'error' }]);
       if (answer.status === 'route' && answer.route?.nodes?.length) {
+        const chatConditions = resolveChatRouteConditions(answer.route, {
+          start,
+          end,
+          mode,
+          indoorAvoidStairs,
+          avoid,
+          departure,
+          departureAt,
+        });
+        lastRouteConditionsRef.current = chatConditions;
         clear();
-        setStart(answer.route.nodes[0].id);
-        setEnd(answer.route.nodes.at(-1).id);
+        setStart(chatConditions.start);
+        setEnd(chatConditions.end);
+        setMode(chatConditions.mode);
+        setIndoorAvoidStairs(chatConditions.indoorAvoidStairs);
         displayRoute({
           ...answer.route,
           reports_available: resolveReportsAvailable(
@@ -318,11 +538,22 @@ export default function CampusExperience() {
           bypassed_reasons: extractBypassedReasons(answer.bypassed_reasons, answer.route.bypassed_reasons),
         }, 'chat');
       } else if (answer.status === 'no_route') {
+        if (!lastRouteConditionsRef.current) {
+          lastRouteConditionsRef.current = buildRouteConditionsSnapshot({
+            start,
+            end,
+            mode,
+            indoorAvoidStairs,
+            avoid,
+            departure,
+            departureAt,
+          });
+        }
         clear();
         displayRoute(answer, 'chat');
       }
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
       setMessages((m) => [...m, { role: 'bot', text: error.message, local: true }]);
     } finally {
       if (chatRequest.current === controller) {
@@ -402,7 +633,15 @@ export default function CampusExperience() {
               {live ? '캠퍼스맵 보기' : '카카오맵 보기'} ↗
             </button>
           </div>
-          <div className={`map-surface${timelineItems.length ? ' has-portal-timeline' : ''}`}>
+          <div
+            className={[
+              'map-surface',
+              timelineItems.length ? 'has-portal-timeline' : '',
+              showExclusionBar ? 'has-exclusion-bar' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          >
             {live ? (
               <LiveMap
                 exceptionColor={ROUTE_EXCEPTION_COLOR}
@@ -410,8 +649,12 @@ export default function CampusExperience() {
                 activeItem={activeTimelineItem}
                 focusRequest={focusRequest}
                 routeNames={routeNames}
+                edgeNames={allEdgeNames}
+                pendingExcludedIds={pendingExcludedIds}
+                activeChooserSegmentId={chooserSegmentId}
                 {...{ route, start, end, showEntrances, filter }}
                 onPick={setSelected}
+                onSelectSegment={handleSelectSegment}
                 onSelectPortal={(portalKey) => {
                   const match = timelineItems.find((t) => t.key === portalKey);
                   if (match) handleSelectTimelineItem(match);
@@ -511,22 +754,79 @@ export default function CampusExperience() {
                         return `${p.x},${p.y}`;
                       })
                       .join(' ');
-                    const strokeColor = seg.highlightedException
-                      ? ROUTE_EXCEPTION_COLOR
-                      : seg.kind === 'indoor'
-                        ? '#7c3aed'
-                        : ROUTE_COLOR;
+                    const isSelectable = Array.isArray(seg.edgeIds) && seg.edgeIds.length > 0;
+                    const isPending = isSegmentSelected(seg, pendingExcludedIds);
+                    const isChooserOpen = chooserSegmentId === seg.id;
+                    const selectedCount = countSegmentSelectedEdges(seg, pendingExcludedIds);
+                    const segLabel = describeSegmentLabel(seg, route, allEdgeNames, routeNames);
+                    const segStatusText =
+                      seg.edgeIds?.length > 1
+                        ? selectedCount > 0
+                          ? `${selectedCount}개 제외 선택됨 · 세부 구간 선택`
+                          : '세부 구간 선택'
+                        : isPending
+                          ? '제외 선택됨'
+                          : '제외 선택';
+                    const strokeColor =
+                      isPending || seg.highlightedException
+                        ? ROUTE_EXCEPTION_COLOR
+                        : seg.kind === 'indoor'
+                          ? '#7c3aed'
+                          : ROUTE_COLOR;
+                    const casingColor = isPending
+                      ? 'rgba(254, 202, 202, 0.96)'
+                      : isChooserOpen
+                        ? 'rgba(191, 219, 254, 0.96)'
+                        : 'rgba(255,255,255,0.92)';
                     return (
                       <g
                         key={seg.id || `seg-${idx}`}
-                        className={`route-segment route-segment-${seg.kind}`}
+                        role={isSelectable ? 'button' : undefined}
+                        tabIndex={isSelectable ? 0 : undefined}
+                        aria-label={isSelectable ? `${segLabel} (${segStatusText})` : undefined}
+                        aria-pressed={isSelectable && seg.edgeIds.length === 1 ? isPending : undefined}
+                        aria-expanded={isSelectable && seg.edgeIds.length > 1 ? isChooserOpen : undefined}
+                        className={[
+                          'route-segment',
+                          `route-segment-${seg.kind}`,
+                          isSelectable ? 'is-selectable' : '',
+                          isPending ? 'is-pending' : '',
+                          isChooserOpen ? 'is-chooser-open' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        data-segment-id={seg.id}
                         data-segment-kind={seg.kind}
+                        data-edge-ids={seg.edgeIds?.join(',') || ''}
+                        data-selected={isPending ? 'true' : 'false'}
+                        onClick={isSelectable ? () => handleSelectSegment(seg) : undefined}
+                        onKeyDown={
+                          isSelectable
+                            ? (e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleSelectSegment(seg);
+                                }
+                              }
+                            : undefined
+                        }
                       >
+                        {isSelectable && <title>{`${segLabel} (${segStatusText})`}</title>}
+                        {isSelectable && (
+                          <polyline
+                            points={points}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth={22 * badgeInvScale}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                        )}
                         <polyline
                           points={points}
                           fill="none"
-                          stroke="rgba(255,255,255,0.92)"
-                          strokeWidth={(seg.kind === 'indoor' ? 10 : 13) * badgeInvScale}
+                          stroke={casingColor}
+                          strokeWidth={(isPending ? (seg.kind === 'indoor' ? 13 : 16) : seg.kind === 'indoor' ? 10 : 13) * badgeInvScale}
                           strokeLinejoin="round"
                           strokeLinecap="round"
                         />
@@ -534,7 +834,7 @@ export default function CampusExperience() {
                           points={points}
                           fill="none"
                           stroke={strokeColor}
-                          strokeWidth={(seg.kind === 'indoor' ? 4.5 : 6.5) * badgeInvScale}
+                          strokeWidth={(isPending ? (seg.kind === 'indoor' ? 5.5 : 7.5) : seg.kind === 'indoor' ? 4.5 : 6.5) * badgeInvScale}
                           strokeDasharray={
                             seg.kind === 'indoor'
                               ? `${5 * badgeInvScale} ${7 * badgeInvScale}`
@@ -982,11 +1282,113 @@ export default function CampusExperience() {
                   : `${activeTimelineItem.label} 좌표 정보가 없습니다.`}
               </div>
             )}
-            <PortalTimeline
-              items={timelineItems}
-              activeKey={activePortalKey}
-              onSelect={handleSelectTimelineItem}
-            />
+            {activeChooserSegment && chooserEdgeOptions.length > 0 && (
+              <section
+                className="segment-chooser"
+                role="region"
+                aria-label="세부 구간 선택"
+                data-segment-id={activeChooserSegment.id}
+              >
+                <div className="segment-chooser-header">
+                  <div>
+                    <span className="segment-chooser-eyebrow">
+                      {activeChooserSegment.kind === 'indoor' ? '실내 개략 경로 세부 구간' : '연결 구간 선택'}
+                    </span>
+                    <h3>{describeSegmentLabel(activeChooserSegment, route, allEdgeNames, routeNames)}</h3>
+                  </div>
+                  <button
+                    type="button"
+                    className="segment-chooser-close"
+                    aria-label="세부 구간 선택 닫기"
+                    onClick={() => setChooserSegmentId(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <p className="segment-chooser-hint">
+                  제외할 실제 구간을 선택하세요. 이 탭의 개인 경로에만 적용됩니다.
+                </p>
+                <ul className="segment-chooser-list">
+                  {chooserEdgeOptions.map((opt) => {
+                    const checked = pendingExcludedIds.includes(opt.id);
+                    return (
+                      <li key={opt.id}>
+                        <label className={`segment-chooser-option${checked ? ' is-checked' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            data-edge-id={opt.id}
+                            onChange={() => handleTogglePendingEdge(opt.id)}
+                          />
+                          <span className="segment-option-body">
+                            <span className="segment-option-title">
+                              <strong>{opt.name}</strong>
+                              <span className="segment-option-meta">
+                                {opt.kindLabel}
+                                {opt.conditionLabel ? ` · ${opt.conditionLabel}` : ''}
+                              </span>
+                            </span>
+                            {opt.fromName && opt.toName && (
+                              <small className="segment-option-endpoints">
+                                {opt.fromName} → {opt.toName}
+                              </small>
+                            )}
+                            <code className="segment-option-id">{opt.id}</code>
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+            {(showExclusionBar || timelineItems.length > 0) && (
+              <div className="map-bottom-dock">
+                {showExclusionBar && (
+                  <div
+                    className="exclusion-action-bar"
+                    role="region"
+                    aria-label="개인 제외 구간 작업"
+                    data-pending-count={pendingExcludedIds.length}
+                    data-applied-count={appliedExcludedIds.length}
+                  >
+                    <span className="exclusion-bar-status">
+                      <span className="exclusion-bar-dot" aria-hidden="true" />
+                      {pendingExcludedIds.length > 0 && appliedExcludedIds.length > 0
+                        ? `개인 제외 적용 ${appliedExcludedIds.length}개 · 추가 선택 ${pendingExcludedIds.length}개`
+                        : pendingExcludedIds.length > 0
+                          ? `현재 탭에서 ${pendingExcludedIds.length}개 구간 선택됨`
+                          : `현재 탭에 개인 제외 ${appliedExcludedIds.length}개 적용 중`}
+                    </span>
+                    <div className="exclusion-bar-actions">
+                      <button
+                        type="button"
+                        className="exclusion-reset-btn"
+                        disabled={routeBusy}
+                        onClick={resetExclusions}
+                      >
+                        전체 초기화
+                      </button>
+                      {pendingExcludedIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="exclusion-apply-btn"
+                          disabled={routeBusy}
+                          onClick={applyExclusions}
+                        >
+                          {nextExcludedIds.length}개 구간 제외하고 재탐색
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <PortalTimeline
+                  items={timelineItems}
+                  activeKey={activePortalKey}
+                  onSelect={handleSelectTimelineItem}
+                />
+              </div>
+            )}
             {selectedPlace && (
               <div className="place-card">
                 <button

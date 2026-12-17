@@ -8,6 +8,15 @@ import {
   svgPosition,
 } from './routeOverlay.js';
 
+const dataModules = import.meta.glob('../../data/*.json', { eager: true });
+
+export const allEdgeNames = Object.fromEntries(
+  Object.values(dataModules)
+    .flatMap((mod) => (Array.isArray(mod?.default?.edges) ? mod.default.edges : []))
+    .filter((edge) => edge?.id && edge?.name)
+    .map((edge) => [edge.id, edge.name]),
+);
+
 export const places = campus.nodes;
 export const byId = Object.fromEntries(places.map((n) => [n.id, n]));
 export const position = svgPosition;

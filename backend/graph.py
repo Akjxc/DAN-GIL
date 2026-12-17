@@ -4,6 +4,11 @@ from pathlib import Path
 
 import networkx as nx
 
+if __package__:
+    from .metrics import EdgeMeasurements
+else:  # python backend/graph.py
+    from metrics import EdgeMeasurements
+
 
 def validate_schedule(edge):
     """A missing pair means unknown hours. Weekend closure may stand alone."""
@@ -49,6 +54,10 @@ def load_graph():
     for document in documents:
         for edge in document.get("edges", []):
             validate_schedule(edge)
+            try:
+                EdgeMeasurements.model_validate(edge)
+            except ValueError as exc:
+                raise ValueError(f"Invalid measurements on {edge['id']}: {exc}") from exc
             graph.add_edge(edge["from"], edge["to"], **edge)
     # 노드를 전부 등록한 다음 간선을 등록하는 이유는, 건물 내부의 간선이 다른 JSON에 정의된 출입구 노드를 연결할 수 있기 때문입니다.
 

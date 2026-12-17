@@ -11,6 +11,7 @@ from typing import Annotated, Callable, Literal
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
+from backend.metrics import EdgeMeasurements, RouteMetrics, route_metrics
 from backend.reports import UNVERIFIED, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import Restriction, active_restrictions, affected_reasons, blocked_view, schedule_status, seoul_time
 
@@ -63,7 +64,7 @@ class SearchResult(StrictModel):
     alternative_entrances: list[Place] = Field(default_factory=list, max_length=50)
 
 
-class RouteEdge(StrictModel):
+class RouteEdge(EdgeMeasurements, StrictModel):
     schedule_status: Literal["open", "unknown"] = "unknown"
     id: Text
     from_node: Text = Field(alias="from")
@@ -74,6 +75,7 @@ class RouteEdge(StrictModel):
 
 
 class RouteResult(StrictModel):
+    metrics: RouteMetrics | None = None
     reports_available: bool = False
     status: Literal["ok", "no_route", "invalid_request"]
     nodes: list[Place] = Field(default_factory=list, max_length=1000)
@@ -237,9 +239,11 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     edges = []
     for u, v in zip(path, path[1:]):
         edge = module.route_edge(graph, u, v)
+        edge.update(EdgeMeasurements.model_validate(graph.edges[u, v]).model_dump())
         edge["schedule_status"] = schedule_status(graph.edges[u, v], local)
         edge["is_exception"] = edge["kind"] in exception_kinds or edge["condition"] in exception_conditions
         edges.append(edge)
+    metrics = route_metrics(edges)
     return {
         "status": "ok", "metric": metric, "bypassed_reasons": affected_reasons(graph, blocks, solve),
         "reports_available": reports_available,
@@ -252,7 +256,11 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
         "edges": edges,
         "exception_notice": (exception_notice(edges, exception_kinds, exception_conditions)
                              if any(edge["is_exception"] for edge in edges) else None),
-        "distance_m": distance_m, "outdoor_distance_m": outdoor_distance_m, "duration_seconds": None,
+        "metrics": metrics.model_dump(),
+        # Distance search retains its existing coordinate fallback outside metrics.
+        "distance_m": distance_m if metric == "distance" else metrics.distance_m,
+        "outdoor_distance_m": outdoor_distance_m,
+        "duration_seconds": metrics.duration_seconds,
     }
 
 

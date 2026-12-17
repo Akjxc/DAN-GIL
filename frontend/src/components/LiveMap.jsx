@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { places } from '../campusGraph';
 import { hasCoordinates } from '../portals';
 import { buildRouteVisualModel, buildSegmentArrows } from '../routeOverlay';
+import {
+  countSegmentSelectedEdges,
+  describeSegmentLabel,
+  isSegmentSelected,
+} from '../segmentSelection';
 import { loadKakaoMapSdk } from '../services/mapService';
 
 function placementAnchors(placement) {
@@ -80,6 +85,7 @@ function createBadgeElement(badge, onBadgeClick) {
 export default function LiveMap({
   route,
   routeNames,
+  edgeNames = {},
   activeItem,
   focusRequest,
   start,
@@ -88,15 +94,19 @@ export default function LiveMap({
   filter,
   routeColor,
   exceptionColor,
+  pendingExcludedIds = [],
+  activeChooserSegmentId = null,
   onPick,
   onSelectPortal,
+  onSelectSegment,
   onError,
 }) {
   const el = useRef(null);
   const fittedRouteRef = useRef(null);
   const overlaysRef = useRef([]);
-  const callbacksRef = useRef({ onPick, onSelectPortal });
-  callbacksRef.current = { onPick, onSelectPortal };
+  const listenersRef = useRef([]);
+  const callbacksRef = useRef({ onPick, onSelectPortal, onSelectSegment });
+  callbacksRef.current = { onPick, onSelectPortal, onSelectSegment };
   const [map, setMap] = useState(null);
   const [zoomLevel, setZoomLevel] = useState(3);
 
@@ -177,10 +187,15 @@ export default function LiveMap({
     if (!map) return undefined;
     const { m, instance } = map;
 
-    // Guarantee previous overlays are cleared before rendering new ones.
+    // Guarantee previous overlays and polyline listeners are cleared before rendering new ones.
+    listenersRef.current.forEach(({ target, type, handler }) => {
+      if (m.event?.removeListener) m.event.removeListener(target, type, handler);
+    });
+    listenersRef.current = [];
     overlaysRef.current.forEach((o) => o.setMap(null));
     overlaysRef.current = [];
     const overlays = [];
+    const listeners = [];
 
     if (!route) {
       places
@@ -245,55 +260,181 @@ export default function LiveMap({
         routeNames,
       });
 
+      const segmentById = new Map(routeVisual.segments.map((seg) => [seg.id, seg]));
       for (const seg of routeVisual.segments) {
         const path = seg.nodes.map((n) => new m.LatLng(n.latitude, n.longitude));
         const isIndoor = seg.kind === 'indoor';
-        const color = seg.highlightedException
+        const isPending = isSegmentSelected(seg, pendingExcludedIds);
+        const isChooserOpen = activeChooserSegmentId === seg.id;
+        const color = isPending || seg.highlightedException
           ? exceptionColor
           : isIndoor
             ? '#7c3aed'
             : routeColor;
+        const casingColor = isPending
+          ? '#fecaca'
+          : isChooserOpen
+            ? '#bfdbfe'
+            : '#ffffff';
+        const hitLine = new m.Polyline({
+          map: instance,
+          path,
+          strokeWeight: isIndoor ? 18 : 20,
+          strokeColor: color,
+          strokeOpacity: 0.01,
+          strokeStyle: 'solid',
+          zIndex: 5,
+        });
+        if (m.event?.addListener && seg.edgeIds?.length) {
+          const handleClick = () => callbacksRef.current.onSelectSegment?.(seg);
+          m.event.addListener(hitLine, 'click', handleClick);
+          listeners.push({ target: hitLine, type: 'click', handler: handleClick });
+        }
         overlays.push(
           new m.Polyline({
             map: instance,
             path,
-            strokeWeight: isIndoor ? 8 : 10,
-            strokeColor: '#ffffff',
-            strokeOpacity: 0.9,
+            strokeWeight: isPending ? (isIndoor ? 11 : 13) : isIndoor ? 8 : 10,
+            strokeColor: casingColor,
+            strokeOpacity: 0.94,
             strokeStyle: 'solid',
             zIndex: 2,
           }),
           new m.Polyline({
             map: instance,
             path,
-            strokeWeight: isIndoor ? 4.5 : 6,
+            strokeWeight: isPending ? (isIndoor ? 5.5 : 7) : isIndoor ? 4.5 : 6,
             strokeColor: color,
             strokeOpacity: 0.96,
             strokeStyle: isIndoor ? 'shortdot' : 'solid',
             zIndex: 3,
           }),
+          hitLine,
         );
       }
 
       const arrows = buildSegmentArrows(routeVisual.segments, projectToScreen, 18);
+      const renderedTriggerSegments = new Set();
       for (const arrow of arrows) {
-        const arrowEl = document.createElement('div');
-        arrowEl.className = 'kakao-route-arrow';
-        arrowEl.setAttribute('aria-hidden', 'true');
-        const arrowColor = arrow.highlightedException
+        const segId = arrow.id.replace(/-arrow-\d+$/, '');
+        const seg = segmentById.get(segId);
+        const isFirstForSegment = seg && seg.edgeIds?.length > 0 && !renderedTriggerSegments.has(segId);
+        if (isFirstForSegment) renderedTriggerSegments.add(segId);
+
+        const isPending = seg ? isSegmentSelected(seg, pendingExcludedIds) : false;
+        const isChooserOpen = seg ? activeChooserSegmentId === seg.id : false;
+        const arrowColor = isPending || arrow.highlightedException
           ? exceptionColor
           : arrow.kind === 'indoor'
             ? '#6d28d9'
             : routeColor;
-        arrowEl.innerHTML = `<svg width="10" height="10" viewBox="-6 -6 12 12" style="transform:rotate(${arrow.angleDeg.toFixed(1)}deg)"><path d="M-3.5 -4 L4.5 0 L-3.5 4 L-1.5 0 Z" fill="${arrowColor}"/></svg>`;
+
+        if (isFirstForSegment) {
+          const trigger = document.createElement('button');
+          trigger.type = 'button';
+          trigger.className = [
+            'kakao-route-arrow',
+            'kakao-segment-trigger',
+            isPending ? 'is-pending' : '',
+            isChooserOpen ? 'is-chooser-open' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const selectedCount = countSegmentSelectedEdges(seg, pendingExcludedIds);
+          const segLabel = describeSegmentLabel(seg, route, edgeNames, routeNames);
+          const statusText =
+            seg.edgeIds.length > 1
+              ? selectedCount > 0
+                ? `${selectedCount}개 제외 선택됨 · 세부 구간 선택`
+                : '세부 구간 선택'
+              : isPending
+                ? '제외 선택됨'
+                : '제외 선택';
+          trigger.setAttribute('aria-label', `${segLabel} (${statusText})`);
+          if (seg.edgeIds.length === 1) {
+            trigger.setAttribute('aria-pressed', String(isPending));
+          } else {
+            trigger.setAttribute('aria-expanded', String(isChooserOpen));
+          }
+          trigger.dataset.segmentId = seg.id;
+          trigger.dataset.edgeIds = seg.edgeIds.join(',');
+          trigger.innerHTML = `<svg width="10" height="10" viewBox="-6 -6 12 12" aria-hidden="true" style="transform:rotate(${arrow.angleDeg.toFixed(1)}deg)"><path d="M-3.5 -4 L4.5 0 L-3.5 4 L-1.5 0 Z" fill="${arrowColor}"/></svg>`;
+          trigger.onclick = () => callbacksRef.current.onSelectSegment?.(seg);
+          overlays.push(
+            new m.CustomOverlay({
+              map: instance,
+              position: new m.LatLng(arrow.latitude, arrow.longitude),
+              content: trigger,
+              xAnchor: 0.5,
+              yAnchor: 0.5,
+              zIndex: isPending ? 12 : 8,
+            }),
+          );
+        } else {
+          const arrowEl = document.createElement('div');
+          arrowEl.className = 'kakao-route-arrow';
+          arrowEl.setAttribute('aria-hidden', 'true');
+          arrowEl.innerHTML = `<svg width="10" height="10" viewBox="-6 -6 12 12" style="transform:rotate(${arrow.angleDeg.toFixed(1)}deg)"><path d="M-3.5 -4 L4.5 0 L-3.5 4 L-1.5 0 Z" fill="${arrowColor}"/></svg>`;
+          overlays.push(
+            new m.CustomOverlay({
+              map: instance,
+              position: new m.LatLng(arrow.latitude, arrow.longitude),
+              content: arrowEl,
+              xAnchor: 0.5,
+              yAnchor: 0.5,
+              zIndex: 6,
+            }),
+          );
+        }
+      }
+
+      for (const seg of routeVisual.segments) {
+        if (!seg.edgeIds?.length || renderedTriggerSegments.has(seg.id)) continue;
+        const mapped = (seg.nodes || []).filter(hasCoordinates);
+        if (mapped.length < 2) continue;
+        const na = mapped[0];
+        const nb = mapped.at(-1);
+        const isPending = isSegmentSelected(seg, pendingExcludedIds);
+        const isChooserOpen = activeChooserSegmentId === seg.id;
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = [
+          'kakao-route-arrow',
+          'kakao-segment-trigger',
+          'is-compact',
+          isPending ? 'is-pending' : '',
+          isChooserOpen ? 'is-chooser-open' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const selectedCount = countSegmentSelectedEdges(seg, pendingExcludedIds);
+        const segLabel = describeSegmentLabel(seg, route, edgeNames, routeNames);
+        const statusText =
+          seg.edgeIds.length > 1
+            ? selectedCount > 0
+              ? `${selectedCount}개 제외 선택됨 · 세부 구간 선택`
+              : '세부 구간 선택'
+            : isPending
+              ? '제외 선택됨'
+              : '제외 선택';
+        trigger.setAttribute('aria-label', `${segLabel} (${statusText})`);
+        if (seg.edgeIds.length === 1) {
+          trigger.setAttribute('aria-pressed', String(isPending));
+        } else {
+          trigger.setAttribute('aria-expanded', String(isChooserOpen));
+        }
+        trigger.dataset.segmentId = seg.id;
+        trigger.dataset.edgeIds = seg.edgeIds.join(',');
+        trigger.innerHTML = '<span class="kakao-segment-dot" aria-hidden="true"></span>';
+        trigger.onclick = () => callbacksRef.current.onSelectSegment?.(seg);
         overlays.push(
           new m.CustomOverlay({
             map: instance,
-            position: new m.LatLng(arrow.latitude, arrow.longitude),
-            content: arrowEl,
+            position: new m.LatLng((na.latitude + nb.latitude) / 2, (na.longitude + nb.longitude) / 2),
+            content: trigger,
             xAnchor: 0.5,
             yAnchor: 0.5,
-            zIndex: 6,
+            zIndex: isPending ? 12 : 8,
           }),
         );
       }
@@ -396,9 +537,14 @@ export default function LiveMap({
     }
 
     overlaysRef.current = overlays;
+    listenersRef.current = listeners;
     const resize = new ResizeObserver(() => instance.relayout());
     resize.observe(el.current);
     return () => {
+      listeners.forEach(({ target, type, handler }) => {
+        if (m.event?.removeListener) m.event.removeListener(target, type, handler);
+      });
+      listenersRef.current = [];
       overlays.forEach((o) => o.setMap(null));
       overlaysRef.current = [];
       resize.disconnect();
@@ -407,6 +553,7 @@ export default function LiveMap({
     map,
     route,
     routeNames,
+    edgeNames,
     activeItem,
     zoomLevel,
     start,
@@ -415,6 +562,8 @@ export default function LiveMap({
     filter,
     routeColor,
     exceptionColor,
+    pendingExcludedIds,
+    activeChooserSegmentId,
   ]);
 
   return <div className="live-map" ref={el} />;
