@@ -107,8 +107,8 @@ export default function LiveMap({
   const fittedRouteRef = useRef(null);
   const overlaysRef = useRef([]);
   const listenersRef = useRef([]);
-  const callbacksRef = useRef({ onPick, onPickBlockMarker, onSelectPortal, onSelectSegment });
-  callbacksRef.current = { onPick, onPickBlockMarker, onSelectPortal, onSelectSegment };
+  const callbacksRef = useRef({ onPick, onPickBlockMarker, onSelectPortal, onSelectSegment, onError });
+  callbacksRef.current = { onPick, onPickBlockMarker, onSelectPortal, onSelectSegment, onError };
   const [map, setMap] = useState(null);
   const [zoomLevel, setZoomLevel] = useState(3);
 
@@ -121,7 +121,7 @@ export default function LiveMap({
 
     loadKakaoMapSdk()
       .then((m) => {
-        if (cancelled) return;
+        if (cancelled || !el.current) return;
         const instance = new m.Map(el.current, { center: new m.LatLng(37.3214, 127.1276), level: 3 });
         instance.addControl(new m.ZoomControl(), m.ControlPosition.RIGHT);
         kakaoMaps = m;
@@ -137,7 +137,9 @@ export default function LiveMap({
         setZoomLevel(instance.getLevel());
         setMap({ m, instance });
       })
-      .catch(onError);
+      .catch((error) => {
+        if (!cancelled) callbacksRef.current.onError?.(error);
+      });
 
     return () => {
       cancelled = true;
@@ -589,7 +591,7 @@ export default function LiveMap({
     overlaysRef.current = overlays;
     listenersRef.current = listeners;
     const resize = new ResizeObserver(() => instance.relayout());
-    resize.observe(el.current);
+    if (el.current) resize.observe(el.current);
     return () => {
       listeners.forEach(({ target, type, handler }) => {
         if (m.event?.removeListener) m.event.removeListener(target, type, handler);

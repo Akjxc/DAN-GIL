@@ -415,6 +415,39 @@ class ApiTests(unittest.TestCase):
         """API 키 없이 서버 상태를 확인할 수 있는지 검사."""
         self.assertEqual(self.client.get("/api/health").json(), {"status": "ok"})
 
+    def test_stair_free_chat_matches_direct_detour_and_survives_provider_timeout(self):
+        route = dict(start_node_id="dentalJc", end_node_id="bearStatue", exclude_conditions=["stair"])
+        blocked = "engineering1F4HallToEntrance"
+        context = dict(departure_at="2026-12-17T12:00:00+09:00", excluded_edge_ids=[blocked])
+        chat = dict(message="치과대학 방면에서 곰상까지 계단 없이", **context)
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test", "GEMINI_MODEL": "fake"}, clear=True), \
+                patch("backend.agent.genai.Client") as sdk, patch("backend.tools.get_store") as store:
+            store.return_value.active.return_value = []
+            generate = sdk.return_value.__enter__.return_value.models.generate_content
+            generate.side_effect = [
+                calls_response(("search_places", {"query": "치과대학 방면"}),
+                               ("search_places", {"query": "곰상"})),
+                calls_response(("find_route", route)),
+                text_response("경로"),
+                httpx.ReadTimeout("offline"),
+            ]
+            reply = self.client.post("/api/chat", json=chat).raise_for_status().json()
+            self.assertEqual(reply["status"], "route")
+            self.assertEqual(self.client.post("/api/chat", json=chat).status_code, 504)
+            direct = self.client.post("/api/routes", json={**route, **context}).raise_for_status().json()
+            store.return_value.register.assert_not_called()
+
+        self.assertEqual(direct["status"], "ok")
+        ids = [edge["id"] for edge in direct["edges"]]
+        self.assertNotIn(blocked, ids)
+        self.assertEqual([edge["id"] for edge in reply["route"]["edges"]], ids)
+        self.assertEqual([r["target_id"] for r in direct["bypassed_reasons"]], [blocked])
+        self.assertEqual(reply["bypassed_reasons"], direct["bypassed_reasons"])
+        self.assertEqual(reply["route"]["metrics"], direct["metrics"])
+        self.assertEqual(direct["metrics"]["stair_sections"], 0)
+        self.assertIsNone(direct["metrics"]["distance_m"])
+        self.assertIsNone(direct["metrics"]["duration_seconds"])
+
     def test_missing_configuration(self):
         """키와 모델 설정이 없을 때 안내하는지 확인."""
         with patch.dict("os.environ", {}, clear=True):

@@ -858,8 +858,10 @@ export default function CampusExperience() {
                 type="button"
                 className="map-mode-toggle-btn"
                 onClick={() => {
-                  if (hasKakaoMapKey()) setLive((v) => !v);
-                  else {
+                  if (hasKakaoMapKey()) {
+                    setMapError('');
+                    setLive((v) => !v);
+                  } else {
                     setMapError(
                       '카카오 지도를 사용하려면 frontend/.env에 VITE_KAKAO_MAP_KEY를 설정해 주세요.',
                     );
@@ -905,7 +907,9 @@ export default function CampusExperience() {
                   if (match) handleSelectTimelineItem(match);
                 }}
                 onError={(e) => {
-                  setMapError(e.message);
+                  setMapError(
+                    e?.message || '카카오맵을 불러오지 못해 캠퍼스맵으로 전환했습니다.',
+                  );
                   setLive(false);
                 }}
               />
