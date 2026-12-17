@@ -75,3 +75,28 @@ export function extractBypassedReasons(primary, fallback) {
   if (Array.isArray(fallback) && fallback.length > 0) return fallback;
   return [];
 }
+
+export const REPORTS_UNAVAILABLE_NOTICE =
+  '실시간 통제 제보를 확인하지 못했습니다. 현장 통행 가능 여부를 확인해 주세요.';
+
+export function resolveReportsAvailable(primary, fallback) {
+  if (primary === false || fallback === false) return false;
+  if (typeof primary === 'boolean') return primary;
+  if (typeof fallback === 'boolean') return fallback;
+  return undefined;
+}
+
+export function isReportsUnavailable(route, noRouteInfo) {
+  return route?.reports_available === false || noRouteInfo?.reports_available === false;
+}
+
+export function stripDuplicateReportsNotice(message, reportsUnavailable) {
+  if (typeof message !== 'string') return '';
+  const trimmed = message.trim();
+  if (!reportsUnavailable || !trimmed) return trimmed;
+  if (trimmed === REPORTS_UNAVAILABLE_NOTICE) return '';
+  if (trimmed.endsWith(REPORTS_UNAVAILABLE_NOTICE)) {
+    return trimmed.slice(0, -REPORTS_UNAVAILABLE_NOTICE.length).trim();
+  }
+  return trimmed;
+}

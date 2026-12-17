@@ -4,8 +4,12 @@ import {
   extractBypassedReasons,
   formatKstDepartureAt,
   formatKstDisplayLabel,
+  isReportsUnavailable,
+  REPORTS_UNAVAILABLE_NOTICE,
+  resolveReportsAvailable,
   resolveRestrictionTargetLabel,
   scheduleStatusMessage,
+  stripDuplicateReportsNotice,
   summarizeScheduleStatus,
 } from '../src/schedule.js';
 
@@ -67,4 +71,29 @@ test('extractBypassedReasons prefers top-level reasons for route and chat no_rou
   assert.deepEqual(extractBypassedReasons(reasons, []), reasons);
   assert.deepEqual(extractBypassedReasons([], reasons), reasons);
   assert.deepEqual(extractBypassedReasons(undefined, undefined), []);
+});
+
+test('isReportsUnavailable detects reports_available === false for direct, chat, and no_route without implying live status', () => {
+  assert.equal(isReportsUnavailable(null, null), false);
+  assert.equal(isReportsUnavailable({ reports_available: true }, null), false);
+  assert.equal(isReportsUnavailable({ status: 'ok' }, null), false);
+  assert.equal(isReportsUnavailable({ reports_available: false }, null), true);
+  assert.equal(isReportsUnavailable(null, { status: 'no_route', reports_available: false }), true);
+  assert.equal(isReportsUnavailable(null, { status: 'no_route', reports_available: true }), false);
+
+  assert.equal(resolveReportsAvailable(false, true), false);
+  assert.equal(resolveReportsAvailable(true, false), false);
+  assert.equal(resolveReportsAvailable(true, true), true);
+  assert.equal(resolveReportsAvailable(undefined, false), false);
+  assert.equal(resolveReportsAvailable(undefined, undefined), undefined);
+
+  assert.equal(
+    stripDuplicateReportsNotice(`경로가 없습니다. ${REPORTS_UNAVAILABLE_NOTICE}`, true),
+    '경로가 없습니다.',
+  );
+  assert.equal(stripDuplicateReportsNotice(REPORTS_UNAVAILABLE_NOTICE, true), '');
+  assert.equal(
+    stripDuplicateReportsNotice(`경로가 없습니다. ${REPORTS_UNAVAILABLE_NOTICE}`, false),
+    `경로가 없습니다. ${REPORTS_UNAVAILABLE_NOTICE}`,
+  );
 });

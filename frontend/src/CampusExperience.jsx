@@ -1,14 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { places, byId, position, links, routeMapSegments } from './campusGraph';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  places,
+  byId,
+  position,
+  links,
+  routeMapSegments,
+  buildRouteVisualModel,
+  buildSegmentArrows,
+  SVG_VIEWBOX,
+} from './campusGraph';
 import LiveMap from './components/LiveMap';
 import PortalTimeline, { buildTimelineItems } from './components/PortalTimeline';
 import RoutePanel from './components/RoutePanel';
-import { buildPortals, formatFloor, hasCoordinates } from './portals';
+import { buildPortals, hasCoordinates } from './portals';
 import { hasKakaoMapKey } from './services/mapService';
 import { sendChatMessage } from './services/chatService';
 import { requestPlaces, requestRoute } from './services/routeService';
 
-import { extractBypassedReasons, formatKstDepartureAt } from './schedule';
+import {
+  extractBypassedReasons,
+  formatKstDepartureAt,
+  resolveReportsAvailable,
+} from './schedule';
 
 const MODES = [
   { id: 'accessible', name: '계단 없는 경로', sub: '계단 엄격 제외' },
@@ -59,9 +72,12 @@ export default function CampusExperience() {
   }, []);
 
   const [selected, setSelected] = useState(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState(null);
+  const [focusedNodeId, setFocusedNodeId] = useState(null);
   const [activePortalKey, setActivePortalKey] = useState(null);
   const [focusRequest, setFocusRequest] = useState(null);
   const mapScrollRef = useRef(null);
+  const [mapViewportSize, setMapViewportSize] = useState({ width: 960, height: 640 });
   const pendingScrollAnchorRef = useRef(null);
   const [showEntrances, setShowEntrances] = useState(
     () => localStorage.getItem('safepath-show-entrances') === 'true',
@@ -89,11 +105,14 @@ export default function CampusExperience() {
     }
   }, [messages, busy, panelMode]);
 
-  const routeNames = {
-    ...byId,
-    ...Object.fromEntries((route?.nodes || []).map((n) => [n.id, n])),
-    ...Object.fromEntries(routePlaces.map((n) => [n.id, n])),
-  };
+  const routeNames = useMemo(
+    () => ({
+      ...byId,
+      ...Object.fromEntries((route?.nodes || []).map((n) => [n.id, n])),
+      ...Object.fromEntries(routePlaces.map((n) => [n.id, n])),
+    }),
+    [route, routePlaces],
+  );
   const selectedPlace = routeNames[selected];
   const selectablePlace = routePlaces.some((n) => n.id === selected);
   const visible = (route ? route.nodes : places)
@@ -121,6 +140,8 @@ export default function CampusExperience() {
     setEditingRoute(true);
     setActivePortalKey(null);
     setFocusRequest(null);
+    setHoveredNodeId(null);
+    setFocusedNodeId(null);
     pendingScrollAnchorRef.current = null;
   };
 
@@ -133,6 +154,8 @@ export default function CampusExperience() {
     setSelected(null);
     setActivePortalKey(null);
     setFocusRequest(null);
+    setHoveredNodeId(null);
+    setFocusedNodeId(null);
     pendingScrollAnchorRef.current = null;
     setZoom(1);
     setSearched(true);
@@ -158,6 +181,50 @@ export default function CampusExperience() {
 
   const timelineItems = buildTimelineItems(route, routeNames);
   const activeTimelineItem = timelineItems.find((item) => item.key === activePortalKey) || null;
+
+  useEffect(() => {
+    if (live || !mapScrollRef.current) return undefined;
+    const node = mapScrollRef.current;
+    const updateSize = () => {
+      if (node.clientWidth > 0 && node.clientHeight > 0) {
+        setMapViewportSize({ width: node.clientWidth, height: node.clientHeight });
+      }
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [live, timelineItems.length]);
+
+  const svgScale =
+    Math.min(
+      ((mapViewportSize.width || SVG_VIEWBOX.width) * zoom) / SVG_VIEWBOX.width,
+      ((mapViewportSize.height || SVG_VIEWBOX.height) * zoom) / SVG_VIEWBOX.height,
+    ) || 1;
+  const badgeInvScale = 1 / svgScale;
+  const projectSvgToScreen = (node) => {
+    const p = position(node);
+    return { x: p.x * svgScale, y: p.y * svgScale };
+  };
+  const routeVisual =
+    !live && route
+      ? buildRouteVisualModel({
+          route,
+          startId: start,
+          endId: end,
+          activeItem: activeTimelineItem,
+          isZoomedIn: zoom >= 1.5,
+          showEntrances,
+          filter,
+          hoveredNodeId,
+          focusedNodeId,
+          projectToScreen: projectSvgToScreen,
+          routeNames,
+        })
+      : null;
+  const routeArrows = routeVisual
+    ? buildSegmentArrows(routeVisual.segments, position, 18 / svgScale)
+    : [];
 
   useEffect(() => {
     if (live || !pendingScrollAnchorRef.current || !mapScrollRef.current) return;
@@ -244,6 +311,10 @@ export default function CampusExperience() {
         setEnd(answer.route.nodes.at(-1).id);
         displayRoute({
           ...answer.route,
+          reports_available: resolveReportsAvailable(
+            answer.reports_available,
+            answer.route.reports_available,
+          ),
           bypassed_reasons: extractBypassedReasons(answer.bypassed_reasons, answer.route.bypassed_reasons),
         }, 'chat');
       } else if (answer.status === 'no_route') {
@@ -338,8 +409,13 @@ export default function CampusExperience() {
                 routeColor={ROUTE_COLOR}
                 activeItem={activeTimelineItem}
                 focusRequest={focusRequest}
+                routeNames={routeNames}
                 {...{ route, start, end, showEntrances, filter }}
                 onPick={setSelected}
+                onSelectPortal={(portalKey) => {
+                  const match = timelineItems.find((t) => t.key === portalKey);
+                  if (match) handleSelectTimelineItem(match);
+                }}
                 onError={(e) => {
                   setMapError(e.message);
                   setLive(false);
@@ -360,6 +436,10 @@ export default function CampusExperience() {
                     <filter id="pin-shadow">
                       <feDropShadow dx="0" dy="4" stdDeviation="5" floodOpacity=".12" />
                     </filter>
+                    <linearGradient id="elevator-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor="#9654F5" />
+                      <stop offset="100%" stopColor="#527BFA" />
+                    </linearGradient>
                   </defs>
                   <rect width="1060" height="960" fill="#edf2ea" />
                   <rect width="1060" height="960" fill="url(#dots)" />
@@ -424,121 +504,453 @@ export default function CampusExperience() {
                       </g>
                     );
                   })}
-                  {route?.mapSegments.map(({ nodes, highlightedException }) => {
-                    const points = nodes
+                  {routeVisual?.segments.map((seg, idx) => {
+                    const points = seg.nodes
                       .map((node) => {
                         const p = position(node);
                         return `${p.x},${p.y}`;
                       })
                       .join(' ');
-                    return (
-                      <g key={nodes[0].id}>
-                        <polyline
-                          points={points}
-                          fill="none"
-                          stroke="white"
-                          strokeWidth="13"
-                          strokeLinejoin="round"
-                          strokeLinecap="round"
-                        />
-                        <polyline
-                          points={points}
-                          fill="none"
-                          stroke={highlightedException ? ROUTE_EXCEPTION_COLOR : ROUTE_COLOR}
-                          strokeWidth="7"
-                          strokeLinejoin="round"
-                          strokeLinecap="round"
-                        />
-                      </g>
-                    );
-                  })}
-                  {visible.map((n) => {
-                    const p = position(n);
-                    const active = [start, end].includes(n.id);
+                    const strokeColor = seg.highlightedException
+                      ? ROUTE_EXCEPTION_COLOR
+                      : seg.kind === 'indoor'
+                        ? '#7c3aed'
+                        : ROUTE_COLOR;
                     return (
                       <g
-                        key={n.id}
-                        role="button"
-                        tabIndex="0"
-                        aria-label={n.name}
-                        onClick={() => setSelected(n.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelected(n.id);
-                          }
-                        }}
-                        className="node-hit"
-                        transform={`translate(${p.x},${p.y})`}
+                        key={seg.id || `seg-${idx}`}
+                        className={`route-segment route-segment-${seg.kind}`}
+                        data-segment-kind={seg.kind}
                       >
-                        <title>{n.name}</title>
-                        {showEntrances && !active && (
-                          <text className="route-place-label" y="-14" textAnchor="middle">
-                            {n.name}
-                          </text>
-                        )}
-                        <circle r="14" fill="transparent" />
-                        <circle
-                          r={active ? 7 : 4}
-                          fill={active ? '#2563EB' : n.kind === 'entrance' ? '#fff' : '#9eafa0'}
-                          stroke={active ? 'white' : '#739281'}
-                          strokeWidth="2"
+                        <polyline
+                          points={points}
+                          fill="none"
+                          stroke="rgba(255,255,255,0.92)"
+                          strokeWidth={(seg.kind === 'indoor' ? 10 : 13) * badgeInvScale}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
                         />
-                        {active && (
-                          <g transform="translate(0,-26)" filter="url(#pin-shadow)">
-                            <rect
-                              x="-18"
-                              y="-21"
-                              width="36"
-                              height="36"
-                              rx="13"
-                              fill={n.id === start ? '#2563EB' : '#172033'}
-                            />
-                            <text className="endpoint-text" y="3">
-                              {n.id === start ? 'A' : 'B'}
-                            </text>
-                          </g>
-                        )}
+                        <polyline
+                          points={points}
+                          fill="none"
+                          stroke={strokeColor}
+                          strokeWidth={(seg.kind === 'indoor' ? 4.5 : 6.5) * badgeInvScale}
+                          strokeDasharray={
+                            seg.kind === 'indoor'
+                              ? `${5 * badgeInvScale} ${7 * badgeInvScale}`
+                              : undefined
+                          }
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
                       </g>
                     );
                   })}
+                  {routeArrows.map((arrow) => (
+                    <g
+                      key={arrow.id}
+                      className={`route-arrow route-arrow-${arrow.kind}`}
+                      transform={`translate(${arrow.x},${arrow.y}) scale(${badgeInvScale}) rotate(${arrow.angleDeg})`}
+                      aria-hidden="true"
+                    >
+                      <circle r="7.5" fill="#ffffff" fillOpacity="0.94" stroke="#e2e8f0" strokeWidth="1" />
+                      <path
+                        d="M-3.2 -3.8 L4.2 0 L-3.2 3.8 L-1.4 0 Z"
+                        fill={
+                          arrow.highlightedException
+                            ? ROUTE_EXCEPTION_COLOR
+                            : arrow.kind === 'indoor'
+                              ? '#6d28d9'
+                              : ROUTE_COLOR
+                        }
+                      />
+                    </g>
+                  ))}
                   {activeTimelineItem && hasCoordinates(activeTimelineItem.anchor) && (() => {
                     const fp = position(activeTimelineItem.anchor);
-                    const focusTitle =
-                      activeTimelineItem.kind === 'portal'
-                        ? [
-                            activeTimelineItem.buildingName,
-                            (() => {
-                              const ef = formatFloor(activeTimelineItem.entryFloor);
-                              const xf = formatFloor(activeTimelineItem.exitFloor);
-                              if (ef && xf) return ef === xf ? ef : `${ef}→${xf}`;
-                              return ef || xf;
-                            })(),
-                          ]
-                            .filter(Boolean)
-                            .join(' ')
-                        : activeTimelineItem.label;
-                    const badgeWidth = Math.max(96, focusTitle.length * 10.5 + 24);
                     return (
-                      <g className="svg-portal-focus" transform={`translate(${fp.x},${fp.y})`}>
+                      <g
+                        className="svg-portal-focus"
+                        transform={`translate(${fp.x},${fp.y}) scale(${badgeInvScale})`}
+                      >
                         <circle r="22" className="svg-portal-pulse" />
                         <circle r="11" className="svg-portal-ring" />
-                        <g transform="translate(0,-34)" filter="url(#pin-shadow)">
-                          <rect
-                            x={-badgeWidth / 2}
-                            y="-16"
-                            width={badgeWidth}
-                            height="26"
-                            rx="13"
-                            className="svg-portal-pill"
-                          />
-                          <text y="1" className="svg-portal-pill-text">
-                            {focusTitle}
-                          </text>
-                        </g>
                       </g>
                     );
                   })()}
+                  {routeVisual ? (
+                    <>
+                      {routeVisual.junctions.map((j) => {
+                        const p = position(j);
+                        const isEntrance = j.kind === 'entrance';
+                        const isHoveredOrFocused = hoveredNodeId === j.id || focusedNodeId === j.id;
+                        return (
+                          <g
+                            key={j.id}
+                            role="button"
+                            tabIndex="0"
+                            aria-label={`${j.name}${j.floor != null ? ` (${j.floor}층)` : ''}`}
+                            onClick={() => setSelected(j.id)}
+                            onMouseEnter={() => setHoveredNodeId(j.id)}
+                            onMouseLeave={() => setHoveredNodeId((prev) => (prev === j.id ? null : prev))}
+                            onFocus={() => setFocusedNodeId(j.id)}
+                            onBlur={() => setFocusedNodeId((prev) => (prev === j.id ? null : prev))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelected(j.id);
+                              }
+                            }}
+                            className={`node-hit route-node-hit ${isEntrance ? 'is-entrance' : 'is-junction'}${isHoveredOrFocused ? ' is-highlighted' : ''}`}
+                            data-node-id={j.id}
+                            transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
+                          >
+                            <title>{j.name}</title>
+                            <circle r="14" fill="transparent" />
+                            <circle
+                              r={isHoveredOrFocused ? 7 : isEntrance ? 5.5 : 4.5}
+                              fill={isEntrance ? '#ffffff' : isHoveredOrFocused ? '#2563EB' : '#20ac7c'}
+                              stroke={isEntrance ? '#7c3aed' : '#ffffff'}
+                              strokeWidth={isEntrance ? 2.5 : 2}
+                            />
+                          </g>
+                        );
+                      })}
+                      {[route.nodes[0], route.nodes.at(-1)]
+                        .filter((n, idx, arr) => n && hasCoordinates(n) && (idx === 0 || n.id !== arr[0].id))
+                        .map((n) => {
+                          const p = position(n);
+                          const isStart = n.id === start;
+                          return (
+                            <g
+                              key={`route-end-${n.id}`}
+                              role="button"
+                              tabIndex="0"
+                              aria-label={`${isStart ? '출발지' : '도착지'} ${n.name}`}
+                              onClick={() => setSelected(n.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelected(n.id);
+                                }
+                              }}
+                              className="node-hit"
+                              data-node-id={n.id}
+                              transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
+                            >
+                              <title>{n.name}</title>
+                              <circle r="15" fill="transparent" />
+                              <circle
+                                r="7"
+                                fill={isStart ? '#2563EB' : '#172033'}
+                                stroke="#ffffff"
+                                strokeWidth="2.5"
+                              />
+                            </g>
+                          );
+                        })}
+                      {[...routeVisual.badges]
+                        .sort((a, b) => (a.priority || 0) - (b.priority || 0))
+                        .map((badge) => {
+                          const coord = position(badge.coordNode);
+                          const pt = projectSvgToScreen(badge.coordNode);
+                          const relX = badge.box.left - pt.x;
+                          const relY = badge.box.top - pt.y;
+                          const w = badge.box.right - badge.box.left;
+                          const h = badge.box.bottom - badge.box.top;
+                          const isGradient =
+                            badge.kind === 'floor-change' || badge.kind === 'portal-combined-elevator';
+                          const isEndpoint = badge.kind === 'endpoint';
+                          const handleBadgeClick = () => {
+                            if (badge.portalKey && (badge.kind === 'floor-change' || badge.kind === 'portal-combined-elevator')) {
+                              const match = timelineItems.find((t) => t.key === badge.portalKey);
+                              if (match) {
+                                handleSelectTimelineItem(match);
+                                return;
+                              }
+                            }
+                            if (badge.nodeId) setSelected(badge.nodeId);
+                          };
+                          return (
+                            <g
+                              key={badge.id}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={badge.subLabel ? `${badge.label}, ${badge.subLabel}` : badge.label}
+                              className={`svg-route-badge svg-badge-${badge.kind}${badge.isActive ? ' is-active' : ''}`}
+                              data-badge-id={badge.id}
+                              data-badge-kind={badge.kind}
+                              transform={`translate(${coord.x},${coord.y}) scale(${badgeInvScale})`}
+                              onClick={handleBadgeClick}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  handleBadgeClick();
+                                }
+                              }}
+                              style={{ cursor: 'pointer' }}
+                            >
+                              <g transform={`translate(${relX},${relY})`} filter="url(#pin-shadow)">
+                                {isEndpoint ? (
+                                  <>
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={w}
+                                      height={h}
+                                      rx="13"
+                                      fill="#ffffff"
+                                      stroke={badge.role === 'end' ? '#172033' : '#2563EB'}
+                                      strokeWidth="1.8"
+                                    />
+                                    <circle
+                                      cx="13"
+                                      cy={h / 2}
+                                      r="9"
+                                      fill={badge.role === 'end' ? '#172033' : '#2563EB'}
+                                    />
+                                    <text
+                                      x="13"
+                                      y={h / 2 + 0.5}
+                                      className="svg-badge-letter-text"
+                                    >
+                                      {badge.badgeLetter}
+                                    </text>
+                                    <text x="27" y={h / 2 + 0.5} className="svg-badge-endpoint-label">
+                                      {badge.label}
+                                    </text>
+                                  </>
+                                ) : badge.kind === 'floor-change' ? (
+                                  <>
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={w}
+                                      height={h}
+                                      rx="12"
+                                      fill={
+                                        badge.via === 'elevator'
+                                          ? 'url(#elevator-gradient)'
+                                          : badge.via === 'stair'
+                                            ? '#fef3c7'
+                                            : '#eff6ff'
+                                      }
+                                      stroke={
+                                        badge.isActive
+                                          ? '#ffffff'
+                                          : badge.via === 'elevator'
+                                            ? '#6d28d9'
+                                            : '#cbd5e1'
+                                      }
+                                      strokeWidth={badge.isActive ? '2' : '1.2'}
+                                    />
+                                    <g transform={`translate(10, ${h / 2 - 6})`}>
+                                      <rect x="0" y="0" width="12" height="12" rx="3" fill="rgba(255,255,255,0.22)" />
+                                      <path
+                                        d="M4 3v6M4 3L2.5 4.5M4 3l1.5 1.5M8 9V3M8 9L6.5 7.5M8 9l1.5-1.5"
+                                        stroke={badge.via === 'elevator' ? '#ffffff' : '#1e3a8a'}
+                                        strokeWidth="1.3"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        fill="none"
+                                      />
+                                    </g>
+                                    <text
+                                      x="27"
+                                      y={badge.subLabel ? 14 : h / 2 + 0.5}
+                                      className={
+                                        badge.via === 'elevator'
+                                          ? 'svg-badge-gradient-title'
+                                          : 'svg-badge-dark-title'
+                                      }
+                                    >
+                                      {badge.label}
+                                    </text>
+                                    {badge.subLabel && (
+                                      <text
+                                        x="27"
+                                        y="28"
+                                        className={
+                                          badge.via === 'elevator'
+                                            ? 'svg-badge-gradient-sub'
+                                            : 'svg-badge-muted-sub'
+                                        }
+                                      >
+                                        {badge.subLabel}
+                                      </text>
+                                    )}
+                                  </>
+                                ) : isGradient ? (
+                                  <>
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={w}
+                                      height={h}
+                                      rx="12"
+                                      fill="url(#elevator-gradient)"
+                                      stroke={badge.isActive ? '#312e81' : '#7c3aed'}
+                                      strokeWidth={badge.isActive ? '2' : '1.2'}
+                                    />
+                                    <g transform={`translate(9, ${h / 2 - 6})`}>
+                                      <rect x="0" y="0" width="12" height="12" rx="3" fill="rgba(255,255,255,0.22)" />
+                                      <path
+                                        d="M4 3v6M4 3L2.5 4.5M4 3l1.5 1.5M8 9V3M8 9L6.5 7.5M8 9l1.5-1.5"
+                                        stroke="#ffffff"
+                                        strokeWidth="1.3"
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        fill="none"
+                                      />
+                                    </g>
+                                    <text x="26" y={badge.subLabel ? 14 : h / 2 + 0.5} className="svg-badge-gradient-title">
+                                      {badge.label}
+                                    </text>
+                                    {badge.subLabel && (
+                                      <text x="26" y="28" className="svg-badge-gradient-sub">
+                                        {badge.subLabel}
+                                      </text>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    <rect
+                                      x="0"
+                                      y="0"
+                                      width={w}
+                                      height={h}
+                                      rx="11"
+                                      fill="#ffffff"
+                                      stroke={
+                                        badge.isActive
+                                          ? '#4f46e5'
+                                          : badge.kind === 'junction'
+                                            ? '#b9dfcf'
+                                            : '#dce1e9'
+                                      }
+                                      strokeWidth={badge.isActive ? '2' : '1.4'}
+                                    />
+                                    {badge.kind === 'entrance' && (
+                                      <g transform={`translate(8, ${h / 2 - 5.5})`}>
+                                        <rect
+                                          x="1"
+                                          y="1"
+                                          width="9"
+                                          height="9"
+                                          rx="2"
+                                          fill="#eff6ff"
+                                          stroke="#2563EB"
+                                          strokeWidth="1.2"
+                                        />
+                                        <circle cx="7.5" cy="5.5" r="0.9" fill="#2563EB" />
+                                      </g>
+                                    )}
+                                    <text
+                                      x={badge.kind === 'entrance' ? 23 : 10}
+                                      y={badge.subLabel ? 14 : h / 2 + 0.5}
+                                      className={
+                                        badge.kind === 'junction'
+                                          ? 'svg-badge-junction-title'
+                                          : 'svg-badge-white-title'
+                                      }
+                                    >
+                                      {badge.label}
+                                    </text>
+                                    {badge.subLabel && (
+                                      <text x={badge.kind === 'entrance' ? 23 : 10} y="28" className="svg-badge-muted-sub">
+                                        {badge.subLabel}
+                                      </text>
+                                    )}
+                                  </>
+                                )}
+                              </g>
+                            </g>
+                          );
+                        })}
+                      {routeVisual.junctions
+                        .filter((j) => hoveredNodeId === j.id || focusedNodeId === j.id)
+                        .map((j) => {
+                          const p = position(j);
+                          const label = `${j.name}${j.floor != null ? ` (${j.floor}F)` : ''}`;
+                          const bw = Math.max(88, Array.from(label).length * 10 + 20);
+                          return (
+                            <g
+                              key={`hover-float-${j.id}`}
+                              className="svg-hover-float"
+                              transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
+                              pointerEvents="none"
+                            >
+                              <g transform={`translate(${-bw / 2}, -42)`} filter="url(#pin-shadow)">
+                                <rect
+                                  x="0"
+                                  y="0"
+                                  width={bw}
+                                  height="26"
+                                  rx="10"
+                                  fill="#ffffff"
+                                  stroke="#2563EB"
+                                  strokeWidth="1.8"
+                                />
+                                <text x={bw / 2} y="13.5" className="svg-hover-float-text">
+                                  {label}
+                                </text>
+                              </g>
+                            </g>
+                          );
+                        })}
+                    </>
+                  ) : (
+                    visible.map((n) => {
+                      const p = position(n);
+                      const active = [start, end].includes(n.id);
+                      return (
+                        <g
+                          key={n.id}
+                          role="button"
+                          tabIndex="0"
+                          aria-label={n.name}
+                          onClick={() => setSelected(n.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelected(n.id);
+                            }
+                          }}
+                          className="node-hit"
+                          transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
+                        >
+                          <title>{n.name}</title>
+                          {showEntrances && !active && (
+                            <text className="route-place-label" y="-14" textAnchor="middle">
+                              {n.name}
+                            </text>
+                          )}
+                          <circle r="14" fill="transparent" />
+                          <circle
+                            r={active ? 7 : 4}
+                            fill={active ? '#2563EB' : n.kind === 'entrance' ? '#fff' : '#9eafa0'}
+                            stroke={active ? 'white' : '#739281'}
+                            strokeWidth="2"
+                          />
+                          {active && (
+                            <g transform="translate(0,-26)" filter="url(#pin-shadow)">
+                              <rect
+                                x="-18"
+                                y="-21"
+                                width="36"
+                                height="36"
+                                rx="13"
+                                fill={n.id === start ? '#2563EB' : '#172033'}
+                              />
+                              <text className="endpoint-text" y="3">
+                                {n.id === start ? 'A' : 'B'}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      );
+                    })
+                  )}
                 </svg>
               </div>
             )}
@@ -653,9 +1065,10 @@ export default function CampusExperience() {
               ))}
             </div>
             <span className="map-legend">
-              <i className="legend-route" aria-hidden="true" /> 경로
+              <i className="legend-route" aria-hidden="true" /> 실외 보행
+              <i className="legend-indoor" aria-hidden="true" /> 실내 개략
+              <i className="legend-elevator" aria-hidden="true" /> 수직 이동
               <i className="legend-dot" aria-hidden="true" /> 출입구
-              <i className="legend-line" aria-hidden="true" /> 연결 보행로
             </span>
           </div>
           {mapError && (

@@ -11,6 +11,7 @@ from typing import Annotated, Callable, Literal
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
+from backend.reports import UNVERIFIED, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import Restriction, active_restrictions, affected_reasons, blocked_view, schedule_status, seoul_time
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,7 @@ class RouteEdge(StrictModel):
 
 
 class RouteResult(StrictModel):
+    reports_available: bool = False
     status: Literal["ok", "no_route", "invalid_request"]
     nodes: list[Place] = Field(default_factory=list, max_length=1000)
     edges: list[RouteEdge] = Field(default_factory=list, max_length=1000)
@@ -188,12 +190,19 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
             restrictions = graph.graph.get("restrictions", ())
         local = seoul_time(arguments.get("departure_at"))
         blocks = active_restrictions(graph, arguments.get("excluded_edge_ids", []), restrictions, local)
+        # Live reports use server time, independent of requested schedule time.
+        reports_available = not reports_disabled()
+        if reports_available:
+            blocks.extend(report.restriction() for report in get_store().active())
         available = blocked_view(graph, blocks)
     except ValueError:
         return {"status": "invalid_request"}
 
     def no_route(message):
+        if not reports_available:
+            message += " " + UNVERIFIED
         return {"status": "no_route", "metric": metric, "message": message,
+                "reports_available": reports_available,
                 "nodes": [], "edges": [], "bypassed_reasons": affected_reasons(graph, blocks, solve, no_route=True)}
 
     def solve(view):
@@ -233,6 +242,8 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
         edges.append(edge)
     return {
         "status": "ok", "metric": metric, "bypassed_reasons": affected_reasons(graph, blocks, solve),
+        "reports_available": reports_available,
+        **({} if reports_available else {"message": UNVERIFIED}),
         "total_cost": sum(
             module.base_edge_cost(graph, u, v, graph.edges[u, v])
             for u, v in zip(path, path[1:])
@@ -304,6 +315,8 @@ class ToolExecutor:
                             raise ValueError("Route violates requested exclusions")
             # Ensure the provider receives JSON data, never a NetworkX object.
             return json.loads(result.model_dump_json(by_alias=True))
+        except StoreUnavailable:
+            raise
         except RoutingNotReady:
             return {"status": "error", "code": "routing_not_ready"}
         except (ValidationError, ValueError, TypeError):

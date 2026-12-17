@@ -1193,6 +1193,91 @@ a {
   dominant-baseline: middle;
 }
 
+.svg-badge-letter-text {
+  fill: #ffffff;
+  font-size: 9.5px;
+  font-weight: 800;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.svg-badge-endpoint-label {
+  fill: #172033;
+  font-size: 11px;
+  font-weight: 700;
+  dominant-baseline: central;
+}
+
+.svg-badge-white-title {
+  fill: #172033;
+  font-size: 10.5px;
+  font-weight: 700;
+  dominant-baseline: central;
+}
+
+.svg-badge-junction-title {
+  fill: #167c5a;
+  font-size: 10.5px;
+  font-weight: 600;
+  dominant-baseline: central;
+}
+
+.svg-badge-dark-title {
+  fill: #1e3a8a;
+  font-size: 10.5px;
+  font-weight: 700;
+  dominant-baseline: central;
+}
+
+.svg-badge-gradient-title {
+  fill: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  dominant-baseline: central;
+}
+
+.svg-badge-gradient-sub {
+  fill: rgba(255, 255, 255, 0.92);
+  font-size: 9px;
+  font-weight: 500;
+  dominant-baseline: central;
+}
+
+.svg-badge-muted-sub {
+  fill: #64748b;
+  font-size: 9px;
+  font-weight: 500;
+  dominant-baseline: central;
+}
+
+.svg-hover-float-text {
+  fill: #1e40af;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.route-node-hit:focus,
+.route-node-hit:focus-visible,
+.svg-route-badge:focus,
+.svg-route-badge:focus-visible {
+  outline: none;
+}
+
+.route-node-hit:focus > circle:last-of-type,
+.route-node-hit:focus-visible > circle:last-of-type,
+.route-node-hit:hover > circle:last-of-type {
+  stroke: #2563eb;
+  stroke-width: 3;
+}
+
+.svg-route-badge:focus-visible rect,
+.svg-route-badge:focus rect {
+  stroke: #2563eb;
+  stroke-width: 2.4;
+}
+
 .place-card {
   position: absolute;
   bottom: 44px;
@@ -1346,12 +1431,29 @@ a {
   margin-right: 2px;
 }
 
+.legend-indoor {
+  display: inline-block;
+  width: 16px;
+  height: 0;
+  border-top: 3px dotted #7c3aed;
+  margin: 0 2px 0 8px;
+}
+
+.legend-elevator {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #9654f5, #527bfa);
+  margin: 0 2px 0 8px;
+}
+
 .legend-dot {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   background: #ffffff;
-  border: 1.5px solid #739281;
+  border: 2px solid #7c3aed;
   border-radius: 50%;
   margin: 0 2px 0 8px;
 }
@@ -1489,6 +1591,197 @@ a {
   box-shadow: 0 4px 12px rgba(79, 70, 229, 0.22);
 }
 
+/* Shared Kakao route overlays (Step 04) */
+.kakao-route-arrow {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 4px rgba(23, 32, 51, 0.16);
+  pointer-events: none;
+}
+
+.kakao-route-node {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: transparent;
+}
+
+.kakao-route-node-dot {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #20ac7c;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 5px rgba(19, 75, 58, 0.28);
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.kakao-route-node.is-entrance .kakao-route-node-dot {
+  width: 12px;
+  height: 12px;
+  background: #ffffff;
+  border: 2.5px solid #7c3aed;
+}
+
+.kakao-route-node.is-endpoint .kakao-route-node-dot {
+  width: 14px;
+  height: 14px;
+  background: var(--primary);
+  border: 2.5px solid #ffffff;
+}
+
+.kakao-route-node.is-endpoint.is-end .kakao-route-node-dot {
+  background: var(--text);
+}
+
+.kakao-route-node:hover .kakao-route-node-dot,
+.kakao-route-node:focus-visible .kakao-route-node-dot {
+  transform: scale(1.22);
+  border-color: var(--primary);
+}
+
+.kakao-node-tooltip {
+  position: absolute;
+  bottom: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1.5px solid var(--primary);
+  color: #1e40af;
+  font-size: 10.5px;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(23, 32, 51, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.kakao-route-node:hover .kakao-node-tooltip,
+.kakao-route-node:focus .kakao-node-tooltip,
+.kakao-route-node:focus-visible .kakao-node-tooltip {
+  opacity: 1;
+}
+
+.kakao-route-badge:focus-visible {
+  outline: 2.5px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.kakao-route-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1.4px solid var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: left;
+  box-shadow: 0 4px 12px rgba(23, 32, 51, 0.13);
+}
+
+.kakao-route-badge.is-endpoint {
+  border-color: var(--primary);
+  padding: 4px 10px 4px 6px;
+  border-radius: 999px;
+}
+
+.kakao-route-badge.is-endpoint.is-end {
+  border-color: var(--text);
+}
+
+.kakao-badge-letter {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.kakao-route-badge.is-end .kakao-badge-letter {
+  background: var(--text);
+}
+
+.kakao-route-badge.is-entrance {
+  border-color: #dce1e9;
+}
+
+.kakao-route-badge.is-entrance.is-active {
+  border-color: #4f46e5;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.22);
+}
+
+.kakao-route-badge.is-floor-change,
+.kakao-route-badge.is-portal-combined-elevator {
+  background: linear-gradient(135deg, #9654f5, #527bfa);
+  border-color: #6d28d9;
+  color: #ffffff;
+}
+
+.kakao-route-badge.is-floor-change.is-active,
+.kakao-route-badge.is-portal-combined-elevator.is-active {
+  border-color: #312e81;
+  box-shadow: 0 6px 16px rgba(82, 123, 250, 0.34);
+}
+
+.kakao-route-badge.is-junction {
+  border-color: #b9dfcf;
+  color: #167c5a;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.kakao-badge-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.kakao-badge-icon.door {
+  background: #eff6ff;
+  color: var(--primary);
+}
+
+.kakao-badge-icon.elevator {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.kakao-badge-text {
+  display: flex;
+  flex-direction: column;
+}
+
+.kakao-badge-sub {
+  font-size: 9px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
 /* Breakpoints */
 @media (min-width: 1600px) {
   .map-workspace {
@@ -1604,6 +1897,32 @@ a {
   border-radius: 10px;
   font-size: 12px;
   font-weight: 600;
+}
+.reports-unavailable-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+.reports-unavailable-notice .notice-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #f59e0b;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 .chat-notices {
   display: grid;

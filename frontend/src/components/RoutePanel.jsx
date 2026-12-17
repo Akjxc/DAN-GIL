@@ -2,7 +2,14 @@ import { useEffect, useRef } from 'react';
 
 import { links } from '../campusGraph';
 import { BUILDING_NAMES } from '../portals';
-import { resolveRestrictionTargetLabel, scheduleStatusMessage, summarizeScheduleStatus } from '../schedule';
+import {
+  isReportsUnavailable,
+  REPORTS_UNAVAILABLE_NOTICE,
+  resolveRestrictionTargetLabel,
+  scheduleStatusMessage,
+  stripDuplicateReportsNotice,
+  summarizeScheduleStatus,
+} from '../schedule';
 
 const edgeNames = Object.fromEntries(links.map(edge => [edge.id, edge.name]));
 
@@ -70,6 +77,8 @@ export default function RoutePanel({
       : noRouteInfo?.bypassed_reasons?.length
         ? noRouteInfo.bypassed_reasons
         : [];
+  const reportsUnavailable = isReportsUnavailable(route, noRouteInfo);
+  const noRouteMessage = stripDuplicateReportsNotice(noRouteInfo?.message, reportsUnavailable);
   const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
 
   const targetNames = {
@@ -82,6 +91,16 @@ export default function RoutePanel({
       {route && (
         <div className="schedule-status" role="status">
           {scheduleStatusMessage(summarizeScheduleStatus(route.edges))}
+        </div>
+      )}
+      {reportsUnavailable && (
+        <div
+          className="reports-unavailable-notice"
+          role="status"
+          data-notice="reports-unavailable"
+        >
+          <span className="notice-icon" aria-hidden="true">!</span>
+          <span>{REPORTS_UNAVAILABLE_NOTICE}</span>
         </div>
       )}
       {hasControlNotice && (
@@ -355,7 +374,7 @@ export default function RoutePanel({
                 <strong>이동 가능한 경로 없음</strong>
               </div>
               <p className="card-body-text">
-                {noRouteInfo?.message ||
+                {noRouteMessage ||
                   '선택한 조건으로 이동할 수 있는 경로가 없습니다. 다른 출입구 또는 이동 조건을 선택해 주세요.'}
               </p>
             </div>

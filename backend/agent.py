@@ -23,6 +23,7 @@ SYSTEM_INSTRUCTION = """
 건물과 층만 말하면 해당 층의 출입구를 찾는다. 복도·계단·엘리베이터를 출발지나 목적지로 요청하거나 해당 층에 출입구가 없으면, 선택 가능한 출입구를 검색해 사용자에게 다시 선택해 달라고 한다.
 출입구를 다시 고르는 답변에서는 이전 요청의 출발지·목적지 중 바뀌지 않은 장소와 이동 조건을 이어서 사용한다.
 경로 안내는 이번 요청에서 성공한 find_route 결과만 근거로 작성한다.
+실시간 제보가 없거나 reports_available이 false여도 통행 가능하다고 단정하지 않는다.
 이전 대화의 경로를 실제 계산 결과로 취급하지 않는다.
 사용자가 빼거나 피하고 싶은 구간은 제외 조건에 반영한다. 예외를 명시적으로 허용한 경우에만 allow_exceptions=true를 사용한다.
 사용 불가, 절대 금지, 휠체어 이용처럼 필수 조건이면 allow_exceptions=false를 사용한다. 이전 대화의 필수 조건도 유지한다.
@@ -57,6 +58,7 @@ class ChatRequest(StrictModel):
 
 
 class ChatResponse(StrictModel):
+    reports_available: bool = False
     status: Literal["reply", "route", "no_route", "error"]
     message: str
     route: RouteResult | None = None
@@ -120,6 +122,7 @@ class RouteAgent:
                     if last_route.status == "invalid_request":
                         return error_reply("invalid_route_request")
                     return ChatResponse(status="route", message="경로를 찾았어요. 아래 안내를 확인하세요.", route=last_route,
+                                        reports_available=last_route.reports_available,
                                         bypassed_reasons=last_route.bypassed_reasons)
                 message = "\n".join(p.text for p in parts if p.text and not p.thought).strip()
                 if not message:
@@ -166,6 +169,7 @@ class RouteAgent:
                         if last_route.status == "no_route":
                             return ChatResponse(
                                 status="no_route",
+                                reports_available=last_route.reports_available,
                                 message=last_route.message or "요청한 조건을 만족하는 경로가 없어요.",
                                 bypassed_reasons=last_route.bypassed_reasons,
                             )
