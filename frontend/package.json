@@ -15,6 +15,7 @@
     "vite": "latest"
   },
   "devDependencies": {
+    "@vercel/config": "^0.16.2",
     "prettier": "^3.9.10"
   }
 }
