@@ -303,7 +303,16 @@ def find_indoor_priority_route(graph, start, end, excluded_kinds=None, excluded_
         if "outdoorPath" in kinds:
             raise
 
-    # Dijkstra orders routes by (outdoor meters, total cost).
+    def priority(u, v, edge):
+        if edge["kind"] in kinds or edge["condition"] in conditions:
+            return None
+        return outdoor_distance_m(graph, u, v) if edge["kind"] == "outdoorPath" else 0.0
+
+    return _priority_route(graph, start, end, priority)
+
+
+def _priority_route(graph, start, end, priority):
+    """Dijkstra ordered by the requested quantity, then ordinary route cost."""
     order = count()
     best = {start: (0.0, 0.0)}
     previous = {}
@@ -318,16 +327,95 @@ def find_indoor_priority_route(graph, start, end, excluded_kinds=None, excluded_
                 path.append(previous[path[-1]])
             return path[::-1], score[0]
         for neighbor, edge in graph[node].items():
-            if edge["kind"] in kinds or edge["condition"] in conditions:
+            amount = priority(node, neighbor, edge)
+            if amount is None:
                 continue
-            meters = outdoor_distance_m(graph, node, neighbor) if edge["kind"] == "outdoorPath" else 0.0
             cost = base_edge_cost(graph, node, neighbor, edge)
-            candidate = (score[0] + meters, score[1] + cost)
+            candidate = (score[0] + amount, score[1] + cost)
             if neighbor not in best or candidate < best[neighbor]:
                 best[neighbor] = candidate
                 previous[neighbor] = node
                 heappush(pending, (candidate, next(order), neighbor))
     raise nx.NetworkXNoPath(f"No path from {start} to {end}")
+
+
+def find_alternatives(graph, start, end, excluded_kinds, excluded_conditions):
+    """Called only after a strict stair failure on the already blocked view."""
+    conditions = set(excluded_conditions) - {"stair"}
+    allowed = nx.subgraph_view(graph, filter_edge=lambda u, v: (
+        graph[u][v]["kind"] not in excluded_kinds and graph[u][v]["condition"] not in conditions
+    ))
+    if start not in allowed or end not in allowed or not nx.has_path(allowed, start, end):
+        return []
+    component = allowed.subgraph(nx.node_connected_component(allowed, start))
+    measured = all(edge.get("stairs_count") is not None for _, _, edge in component.edges(data=True)
+                   if edge["condition"] == "stair")
+
+    def stairs(u, v, edge):
+        if edge["condition"] != "stair":
+            return 0
+        return edge["stairs_count"] if measured else 1
+
+    path, _ = _priority_route(component, start, end, stairs)
+    choices = [("min_stairs", "최소 계단 단수" if measured else "최소 계단 구간", path)]
+
+    # Only recorded levels qualify. A stair may connect to the outdoor ramp,
+    # but a plain slope condition or a numeric level has no verified threshold.
+    gentle = nx.Graph()
+    ramps = []
+    for u, v, edge in component.edges(data=True):
+        if edge["kind"] == "outdoorPath" and edge["condition"] != "stair":
+            if edge.get("slope_level") not in ("flat", "gentle"):
+                continue
+            if edge["slope_level"] == "gentle":
+                ramps.append((u, v))
+        gentle.add_edge(u, v, weight=base_edge_cost(graph, u, v, edge))
+    if not ramps or start not in gentle or end not in gentle:
+        return choices
+    outdoor = _route_via_ramp(gentle, start, end, ramps)
+    if outdoor and outdoor != path:
+        choices.append(("outdoor_gentle", "야외 완경사", outdoor))
+    return choices
+
+
+def _route_via_ramp(graph, start, end, ramps):
+    """Join two vertex-disjoint approaches so a side trip cannot qualify."""
+    # Each endpoint supplies one unit. Splitting every node into in/out
+    # with capacity one prevents both approaches visiting the same node.
+    network = nx.DiGraph()
+    for node in graph:
+        network.add_edge((node, "in"), (node, "out"), capacity=1)
+    for u, v, cost in graph.edges(data="weight"):
+        # NetworkX flow requires integer weights. Keep zero-length edges positive.
+        weight = max(1, round(cost * 1_000_000))
+        network.add_edge((u, "out"), (v, "in"), weight=weight)
+        network.add_edge((v, "out"), (u, "in"), weight=weight)
+    for node in (start, end):
+        network.nodes[node, "in"]["demand"] = -1
+
+    def approach(node, flow):
+        path = [node]
+        while node not in (a, b):
+            node = next(v for (v, _), amount in flow[node, "out"].items() if amount)
+            path.append(node)
+        return path
+
+    best = None
+    for a, b in ramps:
+        for node in (a, b):
+            network.nodes[node, "out"]["demand"] = 1
+        try:
+            flow = nx.min_cost_flow(network)
+        except nx.NetworkXUnfeasible:
+            continue
+        finally:
+            for node in (a, b):
+                network.nodes[node, "out"]["demand"] = 0
+        path = approach(start, flow) + approach(end, flow)[::-1]
+        candidate = (nx.path_weight(graph, path, "weight"), path)
+        if best is None or candidate < best:
+            best = candidate
+    return best[1] if best else None
 
 
 if __name__ == "__main__":

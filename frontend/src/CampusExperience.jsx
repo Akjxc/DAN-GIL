@@ -53,7 +53,23 @@ import { hasKakaoMapKey } from './services/mapService';
 import { requestEnrichedBriefing } from './services/briefingService';
 import { sendChatMessage } from './services/chatService';
 import { fetchActiveBlocks, submitReport } from './services/reportService';
-import { requestPlaces, requestRoute } from './services/routeService';
+import {
+  requestAllPlaces,
+  requestPlaces,
+  requestRoute,
+  requestRouteAlternatives,
+} from './services/routeService';
+import {
+  buildStrictConditionsFromAlternativeRequest,
+  hasAlternativeRequest,
+  normalizeAlternativesResponse,
+} from './alternatives';
+import {
+  isValidCoordinatePair,
+  mapLocationToStartNode,
+  normalizeHeading,
+  useLocation,
+} from './useLocation';
 
 import {
   canApplyEnrichedBriefing,
@@ -95,12 +111,26 @@ export default function CampusExperience() {
 
   const [route, setRoute] = useState(null);
   const [noRouteInfo, setNoRouteInfo] = useState(null);
+  const [alternativeComparison, setAlternativeComparison] = useState(null);
+  const [activeAlternativeMeta, setActiveAlternativeMeta] = useState(null);
   const [searched, setSearched] = useState(false);
   const [editingRoute, setEditingRoute] = useState(true);
   const [routeBusy, setRouteBusy] = useState(false);
   const [routeError, setRouteError] = useState('');
   const [routePlaces, setRoutePlaces] = useState([]);
+  const [serverPlaceIds, setServerPlaceIds] = useState(null);
   const [placesError, setPlacesError] = useState('');
+  const [startLocationMeta, setStartLocationMeta] = useState(null);
+  const {
+    position: userLocation,
+    tracking: locationTracking,
+    locatingStart,
+    error: locationError,
+    locationNonce,
+    toggleTracking,
+    requestStartPosition,
+    clearError: clearLocationError,
+  } = useLocation();
   const [departure, setDeparture] = useState('');
   const departureAt = formatKstDepartureAt(departure);
   const [pendingExcludedIds, setPendingExcludedIds] = useState([]);
@@ -124,6 +154,7 @@ export default function CampusExperience() {
   const reportDialogSourceRef = useRef(null);
   const briefingRequest = useRef(null);
   const routeRequest = useRef(null);
+  const alternativeRequestRef = useRef(null);
   const routeRevision = useRef(0);
   const blocksRequestRef = useRef(null);
   const blocksSeqRef = useRef(0);
@@ -146,9 +177,19 @@ export default function CampusExperience() {
           setPlacesError('출발지와 도착지 목록을 불러오지 못했어요. 백엔드 실행 상태를 확인한 뒤 새로고침해 주세요.');
         }
       });
+    requestAllPlaces(controller.signal)
+      .then((nodes) => {
+        if (!controller.signal.aborted && Array.isArray(nodes) && nodes.length > 0) {
+          setServerPlaceIds(new Set(nodes.map((n) => n.id).filter(Boolean)));
+        }
+      })
+      .catch(() => {
+        // Fallback to bundled coordinate graph when full list request fails.
+      });
     return () => {
       controller.abort();
       routeRequest.current?.abort();
+      alternativeRequestRef.current?.abort();
       chatRequest.current?.abort();
       briefingRequest.current?.abort();
     };
@@ -226,6 +267,7 @@ export default function CampusExperience() {
 
   const routeNames = useMemo(
     () => ({
+      ...allNodesById,
       ...byId,
       ...Object.fromEntries((route?.nodes || []).map((n) => [n.id, n])),
       ...Object.fromEntries(routePlaces.map((n) => [n.id, n])),
@@ -263,12 +305,16 @@ export default function CampusExperience() {
     setBusy(false);
     routeRequest.current?.abort();
     routeRequest.current = null;
+    alternativeRequestRef.current?.abort();
+    alternativeRequestRef.current = null;
     briefingRequest.current?.abort();
     briefingRequest.current = null;
     setRouteBusy(false);
     setRouteError('');
     setRoute(null);
     setNoRouteInfo(null);
+    setAlternativeComparison(null);
+    setActiveAlternativeMeta(null);
     setSearched(false);
     setEditingRoute(true);
     setActivePortalKey(null);
@@ -285,9 +331,13 @@ export default function CampusExperience() {
     clear();
   };
 
-  function displayRoute(result, source) {
+  function displayRoute(result, source, { alternativeMeta = null } = {}) {
     briefingRequest.current?.abort();
     briefingRequest.current = null;
+    alternativeRequestRef.current?.abort();
+    alternativeRequestRef.current = null;
+    setAlternativeComparison(null);
+    setActiveAlternativeMeta(alternativeMeta);
     setSelected(null);
     setActivePortalKey(null);
     setFocusRequest(null);
@@ -299,7 +349,8 @@ export default function CampusExperience() {
     setSearched(true);
     if (!result || result.status === 'no_route' || !Array.isArray(result.nodes) || !result.nodes.length) {
       setRoute(null);
-      setNoRouteInfo(result && typeof result === 'object' ? result : null);
+      setActiveAlternativeMeta(null);
+      setNoRouteInfo(result && typeof result === 'object' ? { ...result, source } : null);
       setEditingRoute(false);
       return;
     }
@@ -403,7 +454,10 @@ export default function CampusExperience() {
         conditions.mode,
         {
           departureAt: conditions.departureAt,
-          excludedEdgeIds: appliedExcludedIdsRef.current,
+          excludedEdgeIds: mergeExcludedEdgeIds(
+            conditions.excludedEdgeIds || [],
+            appliedExcludedIdsRef.current,
+          ),
         },
       );
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
@@ -686,6 +740,98 @@ export default function CampusExperience() {
     pendingScrollAnchorRef.current = null;
   }, [focusRequest, zoom, live]);
 
+  useEffect(() => {
+    if (
+      live ||
+      !locationTracking ||
+      locationNonce <= 0 ||
+      !userLocation ||
+      !isValidCoordinatePair(userLocation.latitude, userLocation.longitude) ||
+      !mapScrollRef.current
+    ) {
+      return;
+    }
+    const scrollEl = mapScrollRef.current;
+    const target = position(userLocation);
+    if (target.x < -120 || target.x > 1180 || target.y < -120 || target.y > 1080) {
+      return;
+    }
+    const svgW = scrollEl.scrollWidth;
+    const svgH = scrollEl.scrollHeight;
+    const scale = Math.min(svgW / 1060, svgH / 960);
+    const offsetX = (svgW - 1060 * scale) / 2;
+    const offsetY = (svgH - 960 * scale) / 2;
+    const px = offsetX + target.x * scale;
+    const py = offsetY + target.y * scale;
+    scrollEl.scrollTo({
+      left: Math.max(0, px - scrollEl.clientWidth / 2),
+      top: Math.max(0, py - scrollEl.clientHeight / 2),
+      behavior: 'smooth',
+    });
+  }, [live, locationTracking, locationNonce, userLocation]);
+
+  async function handleUseMyLocationStart() {
+    clearLocationError();
+    const fixResult = await requestStartPosition();
+    if (!fixResult || fixResult.cancelled) return;
+    if (!fixResult.ok || !fixResult.position) {
+      setStartLocationMeta({
+        status: fixResult.error?.code || 'position_unavailable',
+        nodeId: null,
+        nodeName: null,
+        distanceM: null,
+        requiresManualSelection: true,
+        message:
+          fixResult.error?.message ||
+          '현재 위치를 확인할 수 없습니다. 출발지를 직접 선택해 주세요.',
+      });
+      setPanelMode('manual');
+      setEditingRoute(true);
+      return;
+    }
+
+    const mapped = mapLocationToStartNode(fixResult.position, {
+      nodes: allNodes,
+      edges: allEdges,
+      serverPlaceIds,
+      activeBlocks,
+      excludedEdgeIds: appliedExcludedIds,
+      nowMs: Date.now(),
+    });
+
+    if (mapped.status === 'ok' && mapped.node) {
+      choose(setStart, mapped.node.id);
+      setStartLocationMeta({
+        status: 'ok',
+        nodeId: mapped.node.id,
+        nodeName: mapped.node.name || mapped.node.id,
+        distanceM: mapped.distanceM,
+        requiresManualSelection: false,
+        message: mapped.message,
+      });
+      setFocusRequest((prev) => ({
+        key: `location-start-${mapped.node.id}`,
+        anchor: mapped.node,
+        nonce: (prev?.nonce || 0) + 1,
+      }));
+      if (!live) {
+        pendingScrollAnchorRef.current = mapped.node;
+      }
+      return;
+    }
+
+    setStartLocationMeta({
+      status: mapped.status,
+      nodeId: null,
+      nodeName: null,
+      distanceM: mapped.distanceM,
+      requiresManualSelection: true,
+      message: mapped.message,
+    });
+    setPanelMode('manual');
+    setEditingRoute(true);
+  }
+
   function handleSelectTimelineItem(item) {
     setSelected(null);
     setActivePortalKey(item.key);
@@ -698,6 +844,132 @@ export default function CampusExperience() {
       pendingScrollAnchorRef.current = item.anchor;
       if (zoom < 1.75) setZoom(1.75);
     }
+  }
+
+  async function handleCompareAlternatives() {
+    if (!hasAlternativeRequest(noRouteInfo)) return;
+    const altRequest = noRouteInfo.alternative_request;
+    const source = noRouteInfo.source || 'search';
+
+    routeRevision.current += 1;
+    const revision = routeRevision.current;
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    chatSubmittingRef.current = false;
+    setBusy(false);
+    routeRequest.current?.abort();
+    routeRequest.current = null;
+    alternativeRequestRef.current?.abort();
+    const controller = new AbortController();
+    alternativeRequestRef.current = controller;
+
+    setRouteError('');
+    setAlternativeComparison({
+      status: 'loading',
+      request: altRequest,
+      items: [],
+      error: '',
+      source,
+    });
+
+    try {
+      const result = await requestRouteAlternatives(altRequest, controller.signal, {
+        extraExcludedEdgeIds: appliedExcludedIdsRef.current,
+      });
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+
+      const normalized = normalizeAlternativesResponse(result);
+      if (normalized.kind === 'strict_available') {
+        const strictCond = buildStrictConditionsFromAlternativeRequest(
+          altRequest,
+          lastRouteConditionsRef.current ||
+            buildRouteConditionsSnapshot({
+              start,
+              end,
+              mode,
+              indoorAvoidStairs,
+              avoid,
+              departure,
+              departureAt,
+            }),
+        );
+        lastRouteConditionsRef.current = strictCond;
+        setStart(strictCond.start);
+        setEnd(strictCond.end);
+        setMode(strictCond.mode);
+        setIndoorAvoidStairs(strictCond.indoorAvoidStairs);
+        displayRoute(normalized.route, source);
+        if (isMobile) setSheetSnap('default');
+        return;
+      }
+
+      setNoRouteInfo((prev) => ({
+        ...(prev || {}),
+        ...normalized.noRouteInfo,
+        alternative_request: normalized.noRouteInfo.alternative_request ?? altRequest,
+        source,
+      }));
+      setAlternativeComparison({
+        status: 'loaded',
+        request: altRequest,
+        items: normalized.alternatives,
+        error: '',
+        source,
+      });
+    } catch (error) {
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      setAlternativeComparison({
+        status: 'error',
+        request: altRequest,
+        items: [],
+        error:
+          error instanceof TypeError
+            ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
+            : error.message,
+        source,
+      });
+    } finally {
+      if (alternativeRequestRef.current === controller) {
+        alternativeRequestRef.current = null;
+      }
+    }
+  }
+
+  function handleSelectAlternative(candidate) {
+    if (!candidate?.route || candidate.route.status !== 'ok') return;
+    const altRequest = alternativeComparison?.request || noRouteInfo?.alternative_request;
+    const source = alternativeComparison?.source || noRouteInfo?.source || 'search';
+    const strictConditions = buildStrictConditionsFromAlternativeRequest(
+      altRequest,
+      lastRouteConditionsRef.current ||
+        buildRouteConditionsSnapshot({
+          start,
+          end,
+          mode,
+          indoorAvoidStairs,
+          avoid,
+          departure,
+          departureAt,
+        }),
+    );
+    lastRouteConditionsRef.current = strictConditions;
+    if (strictConditions.excludedEdgeIds?.length) {
+      setAppliedExcludedIds((prev) => mergeExcludedEdgeIds(prev, strictConditions.excludedEdgeIds));
+    }
+    setStart(strictConditions.start);
+    setEnd(strictConditions.end);
+    setMode(strictConditions.mode);
+    setIndoorAvoidStairs(strictConditions.indoorAvoidStairs);
+
+    routeRevision.current += 1;
+    displayRoute(candidate.route, source, {
+      alternativeMeta: {
+        kind: candidate.kind,
+        label: candidate.label,
+        includes_stairs: candidate.includes_stairs,
+      },
+    });
+    if (isMobile) setSheetSnap('default');
   }
 
   async function search() {
@@ -742,7 +1014,6 @@ export default function CampusExperience() {
 
   async function applyExclusions() {
     if (pendingExcludedIds.length === 0) return;
-    const targetExcludedIds = mergeExcludedEdgeIds(appliedExcludedIds, pendingExcludedIds);
     const conditions =
       lastRouteConditionsRef.current ||
       buildRouteConditionsSnapshot({
@@ -754,7 +1025,11 @@ export default function CampusExperience() {
         departure,
         departureAt,
       });
-    lastRouteConditionsRef.current = conditions;
+    const targetExcludedIds = mergeExcludedEdgeIds(
+      mergeExcludedEdgeIds(conditions.excludedEdgeIds || [], appliedExcludedIds),
+      pendingExcludedIds,
+    );
+    lastRouteConditionsRef.current = { ...conditions, excludedEdgeIds: targetExcludedIds };
 
     routeRevision.current += 1;
     const revision = routeRevision.current;
@@ -762,6 +1037,8 @@ export default function CampusExperience() {
     chatRequest.current = null;
     chatSubmittingRef.current = false;
     setBusy(false);
+    alternativeRequestRef.current?.abort();
+    alternativeRequestRef.current = null;
     routeRequest.current?.abort();
     const controller = new AbortController();
     routeRequest.current = controller;
@@ -820,6 +1097,7 @@ export default function CampusExperience() {
         departure,
         departureAt,
       });
+    lastRouteConditionsRef.current = { ...conditions, excludedEdgeIds: [] };
 
     routeRevision.current += 1;
     const revision = routeRevision.current;
@@ -827,6 +1105,8 @@ export default function CampusExperience() {
     chatRequest.current = null;
     chatSubmittingRef.current = false;
     setBusy(false);
+    alternativeRequestRef.current?.abort();
+    alternativeRequestRef.current = null;
     routeRequest.current?.abort();
     const controller = new AbortController();
     routeRequest.current = controller;
@@ -1121,7 +1401,20 @@ export default function CampusExperience() {
         }, 'chat');
       } else if (answer.status === 'no_route') {
         setPendingReport(null);
-        if (!lastRouteConditionsRef.current) {
+        if (answer.alternative_request) {
+          lastRouteConditionsRef.current = buildStrictConditionsFromAlternativeRequest(
+            answer.alternative_request,
+            buildRouteConditionsSnapshot({
+              start,
+              end,
+              mode,
+              indoorAvoidStairs,
+              avoid,
+              departure,
+              departureAt,
+            }),
+          );
+        } else if (!lastRouteConditionsRef.current) {
           lastRouteConditionsRef.current = buildRouteConditionsSnapshot({
             start,
             end,
@@ -1344,11 +1637,29 @@ export default function CampusExperience() {
               onChatInputBlur: () => {
                 setMobileChatInputFocused(false);
               },
+              locatingStart,
+              onUseMyLocationStart: handleUseMyLocationStart,
+              startLocationMeta,
+              locationError,
+              onDismissLocationNotice: () => {
+                setStartLocationMeta(null);
+                clearLocationError();
+              },
+              alternativeComparison,
+              activeAlternativeMeta,
+              onCompareAlternatives: handleCompareAlternatives,
+              onSelectAlternative: handleSelectAlternative,
             }}
             onDepartureChange={(value) => choose(setDeparture, value)}
-            onStartChange={(value) => choose(setStart, value)}
+            onStartChange={(value) => {
+              setStartLocationMeta(null);
+              clearLocationError();
+              choose(setStart, value);
+            }}
             onEndChange={(value) => choose(setEnd, value)}
             onSwap={() => {
+              setStartLocationMeta(null);
+              clearLocationError();
               setStart(end);
               setEnd(start);
               clear();
@@ -1422,6 +1733,9 @@ export default function CampusExperience() {
                 pendingExcludedIds={pendingExcludedIds}
                 activeChooserSegmentId={chooserSegmentId}
                 blockMarkers={blockMarkers}
+                userLocation={userLocation}
+                locationTracking={locationTracking}
+                locationNonce={locationNonce}
                 {...{ route, start, end, showEntrances, filter }}
                 onPick={(id) => {
                   setSelectedBlockMarkerKey(null);
@@ -2114,9 +2428,59 @@ export default function CampusExperience() {
                       </g>
                     );
                   })}
+                  {locationTracking &&
+                    userLocation &&
+                    isValidCoordinatePair(userLocation.latitude, userLocation.longitude) && (() => {
+                      const up = position(userLocation);
+                      const validHeading = normalizeHeading(userLocation.heading);
+                      return (
+                        <g
+                          className="svg-user-location"
+                          data-testid="svg-user-location"
+                          role="img"
+                          aria-label={
+                            validHeading !== null
+                              ? `현재 위치 (방향 ${Math.round(validHeading)}도)`
+                              : '현재 위치'
+                          }
+                          transform={`translate(${up.x},${up.y}) scale(${badgeInvScale})`}
+                        >
+                          {validHeading !== null && (
+                            <g
+                              className="svg-user-heading"
+                              data-testid="svg-user-heading"
+                              data-heading={validHeading}
+                              transform={`rotate(${validHeading})`}
+                            >
+                              <path
+                                d="M0 0 L-12 -30 A32 32 0 0 1 12 -30 Z"
+                                fill="rgba(37, 99, 235, 0.28)"
+                              />
+                            </g>
+                          )}
+                          <circle r="18" className="svg-user-pulse" />
+                          <circle r="7.5" fill="#2563EB" stroke="#ffffff" strokeWidth="2.8" />
+                        </g>
+                      );
+                    })()}
                 </svg>
               </div>
             )}
+            <button
+              type="button"
+              className={`map-location-btn${locationTracking ? ' is-tracking' : ''}`}
+              data-testid="map-location-btn"
+              aria-pressed={locationTracking}
+              aria-label={locationTracking ? '현위치 추적 중지' : '현위치 추적 시작'}
+              title={locationTracking ? '현위치 추적 중지' : '현위치 표시 및 추적'}
+              onClick={() => {
+                setStartLocationMeta(null);
+                toggleTracking();
+              }}
+            >
+              <span className="map-location-dot" aria-hidden="true" />
+              <span>{locationTracking ? '추적 중' : '현위치'}</span>
+            </button>
             {!live && (
               <div className="zoom-control">
                 <button type="button" aria-label="확대" onClick={() => setZoom((z) => Math.min(2, z + 0.25))}>
@@ -2360,6 +2724,22 @@ export default function CampusExperience() {
                 type="button"
                 onClick={() => setReportFeedback('')}
                 aria-label="제보 알림 닫기"
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {locationError?.message && (panelMode !== 'manual' || (searched && !editingRoute)) && (
+            <div
+              className="map-feedback location-map-feedback"
+              role="status"
+              data-testid="location-map-feedback"
+            >
+              {locationError.message}
+              <button
+                type="button"
+                onClick={clearLocationError}
+                aria-label="위치 알림 닫기"
               >
                 ×
               </button>

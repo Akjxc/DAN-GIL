@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 
+import { formatAlternativeStairBadge, hasAlternativeRequest } from '../alternatives';
 import { formatDurationLabel, formatIndoorRatioPercent } from '../briefing';
 import { allEdgeNames, allNodesById, links } from '../campusGraph';
 import {
@@ -22,7 +23,8 @@ const edgeNames = {
   ...allEdgeNames,
 };
 
-function modeSummaryLabel(route, modes, mode, avoid) {
+function modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta) {
+  if (activeAlternativeMeta?.label) return `예외 대안 · ${activeAlternativeMeta.label}`;
   if (route?.exception_notice) return '대안 경로';
   if (route?.source === 'chat') return '챗봇 경로';
   const activeMode = modes.find((m) => m.id === mode);
@@ -72,6 +74,15 @@ export default function RoutePanel({
   onCancelPendingReport,
   onChatInputFocus,
   onChatInputBlur,
+  locatingStart = false,
+  onUseMyLocationStart,
+  startLocationMeta = null,
+  locationError = null,
+  onDismissLocationNotice,
+  alternativeComparison = null,
+  activeAlternativeMeta = null,
+  onCompareAlternatives,
+  onSelectAlternative,
 }) {
   const chatInputRef = useRef(null);
 
@@ -115,6 +126,122 @@ export default function RoutePanel({
   const pendingDuplicateBlock = selectedPendingCandidate
     ? hasDuplicateActiveReport(activeBlocks, selectedPendingCandidate)
     : null;
+
+  const canCompareAlternatives =
+    Boolean(searched && !route && hasAlternativeRequest(noRouteInfo));
+  const alternativesSection =
+    searched && !route && (canCompareAlternatives || alternativeComparison) ? (
+      <section
+        className="sidebar-card alternatives-card"
+        aria-label="예외 경로 비교"
+        data-testid="alternatives-section"
+      >
+        <div className="card-header">
+          <span className="card-icon primary" aria-hidden="true">⇄</span>
+          <strong>예외 경로 비교</strong>
+          {alternativeComparison?.status === 'loaded' && (
+            <span className="card-badge">
+              {alternativeComparison.items.length}개 후보
+            </span>
+          )}
+        </div>
+
+        {!alternativeComparison || alternativeComparison.status === 'idle' ? (
+          <div className="alternatives-prompt" data-testid="alternatives-prompt">
+            <p className="card-body-text">
+              계단 없는 경로가 없어 안내하지 않았습니다. 통제·고장·개인 제외 조건은 그대로 유지한 채 예외 경로 후보를 비교할 수 있습니다.
+            </p>
+            <button
+              type="button"
+              className="alternatives-compare-btn"
+              data-testid="compare-alternatives-btn"
+              disabled={routeBusy}
+              onClick={onCompareAlternatives}
+            >
+              예외 경로 비교하기
+            </button>
+          </div>
+        ) : alternativeComparison.status === 'loading' ? (
+          <p className="card-body-text" role="status" data-testid="alternatives-loading">
+            통제 및 제외 조건을 유지한 채 예외 경로 후보를 계산하고 있습니다…
+          </p>
+        ) : alternativeComparison.status === 'error' ? (
+          <div className="alternatives-error" role="alert" data-testid="alternatives-error">
+            <p className="card-body-text">
+              {alternativeComparison.error || '예외 경로 후보를 불러오지 못했습니다.'}
+            </p>
+            {canCompareAlternatives && (
+              <button
+                type="button"
+                className="alternatives-compare-btn"
+                data-testid="compare-alternatives-btn"
+                disabled={routeBusy}
+                onClick={onCompareAlternatives}
+              >
+                다시 비교하기
+              </button>
+            )}
+          </div>
+        ) : alternativeComparison.items.length === 0 ? (
+          <p className="card-body-text" role="status" data-testid="alternatives-empty">
+            현재 통제 및 제외 조건을 유지한 상태에서 선택 가능한 예외 경로 후보가 없습니다.
+          </p>
+        ) : (
+          <div className="alternatives-list" data-testid="alternatives-list">
+            <p className="alternatives-hint">
+              자동으로 적용되지 않습니다. 계단 포함 여부를 확인한 뒤 직접 선택해 주세요.
+            </p>
+            {alternativeComparison.items.map((candidate) => {
+              const cMetrics = candidate.route?.metrics;
+              const cDist = Number.isFinite(cMetrics?.distance_m)
+                ? cMetrics.distance_m
+                : Number.isFinite(candidate.route?.distance_m)
+                  ? candidate.route.distance_m
+                  : null;
+              const cIndoor = formatIndoorRatioPercent(cMetrics?.indoor_ratio);
+              const cDuration = formatDurationLabel(cMetrics?.duration_seconds);
+              const firstLine = candidate.route?.briefing?.lines?.[0] || null;
+              return (
+                <div
+                  key={candidate.kind}
+                  className="alternative-option-card"
+                  data-testid={`alternative-card-${candidate.kind}`}
+                  data-alternative-kind={candidate.kind}
+                  data-includes-stairs={String(candidate.includes_stairs)}
+                >
+                  <div className="alternative-option-head">
+                    <b>{candidate.label}</b>
+                    <span
+                      className={`alternative-stair-pill ${
+                        candidate.includes_stairs ? 'has-stairs' : 'no-stairs'
+                      }`}
+                    >
+                      {formatAlternativeStairBadge(candidate)}
+                    </span>
+                  </div>
+                  {firstLine && <p className="alternative-briefing-line">{firstLine}</p>}
+                  <div className="alternative-option-meta">
+                    {cDist != null && <span>약 {Math.round(cDist)}m</span>}
+                    {cIndoor && <span>실내 {cIndoor}</span>}
+                    {cDuration && <span>{cDuration}</span>}
+                    <span>{candidate.route.edges?.length || 0}구간</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="alternative-select-btn"
+                    data-testid={`select-alternative-${candidate.kind}`}
+                    disabled={routeBusy}
+                    onClick={() => onSelectAlternative?.(candidate)}
+                  >
+                    이 경로 선택
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    ) : null;
 
   const targetNames = {
     ...BUILDING_NAMES,
@@ -296,26 +423,39 @@ export default function RoutePanel({
               {[
                 [start, onStartChange, '출발지', 'A'],
                 [end, onEndChange, '도착지', 'B'],
-              ].map(([value, onChange, label, letter]) => (
-                <label className="place-field" key={letter}>
-                  <span className={`letter ${letter}`}>{letter}</span>
-                  <span>
-                    <small>{label}</small>
-                    <select
-                      aria-label={label}
-                      value={value}
-                      disabled={!routePlaces.length}
-                      onChange={(e) => onChange(e.target.value)}
-                    >
-                      {routePlaces.map((n) => (
-                        <option key={n.id} value={n.id}>
-                          {n.name}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                </label>
-              ))}
+              ].map(([value, onChange, label, letter]) => {
+                const hasValueInList = routePlaces.some((n) => n.id === value);
+                const extraOptionName =
+                  !hasValueInList && value
+                    ? routeNames[value]?.name || allNodesById[value]?.name || value
+                    : null;
+                return (
+                  <label className="place-field" key={letter}>
+                    <span className={`letter ${letter}`}>{letter}</span>
+                    <span>
+                      <small>{label}</small>
+                      <select
+                        aria-label={label}
+                        value={value}
+                        disabled={!routePlaces.length && !extraOptionName}
+                        onChange={(e) => onChange(e.target.value)}
+                      >
+                        {extraOptionName && (
+                          <option value={value}>
+                            {extraOptionName}
+                            {letter === 'A' && startLocationMeta?.nodeId === value ? ' (내 위치 인근)' : ''}
+                          </option>
+                        )}
+                        {routePlaces.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.name}
+                          </option>
+                        ))}
+                      </select>
+                    </span>
+                  </label>
+                );
+              })}
               <button
                 type="button"
                 className="swap"
@@ -326,6 +466,43 @@ export default function RoutePanel({
                 ⇅
               </button>
             </div>
+            {onUseMyLocationStart && (
+              <div className="location-start-row">
+                <button
+                  type="button"
+                  className="use-location-start-btn"
+                  data-testid="use-my-location-start"
+                  aria-label="내 위치에서 출발지 자동 설정"
+                  disabled={locatingStart || routeBusy}
+                  onClick={onUseMyLocationStart}
+                >
+                  <span className="location-start-icon" aria-hidden="true">◎</span>
+                  <span>{locatingStart ? '현재 위치 확인 중…' : '내 위치 출발'}</span>
+                </button>
+              </div>
+            )}
+            {(startLocationMeta?.message || locationError?.message) && (
+              <div
+                className={`location-status-banner${
+                  startLocationMeta?.status === 'ok' && !locationError ? ' is-ok' : ' is-warn'
+                }`}
+                role="status"
+                data-testid="location-status-banner"
+                data-location-status={locationError?.code || startLocationMeta?.status || 'info'}
+              >
+                <span>{locationError?.message || startLocationMeta?.message}</span>
+                {onDismissLocationNotice && (
+                  <button
+                    type="button"
+                    className="location-status-close"
+                    aria-label="위치 안내 닫기"
+                    onClick={onDismissLocationNotice}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            )}
             {placesError && (
               <p className="mode-warning" role="status">
                 {placesError}
@@ -404,23 +581,26 @@ export default function RoutePanel({
               </p>
             </div>
           ) : !route ? (
-            <div className="sidebar-card alert-card">
-              <div className="card-header">
-                <span className="card-icon danger" aria-hidden="true">!</span>
-                <strong>이동 가능한 경로 없음</strong>
+            <>
+              <div className="sidebar-card alert-card">
+                <div className="card-header">
+                  <span className="card-icon danger" aria-hidden="true">!</span>
+                  <strong>이동 가능한 경로 없음</strong>
+                </div>
+                <p className="card-body-text">
+                  {noRouteMessage ||
+                    '선택한 조건으로 이동할 수 있는 경로가 없습니다. 다른 출입구 또는 이동 조건을 선택해 주세요.'}
+                </p>
               </div>
-              <p className="card-body-text">
-                {noRouteMessage ||
-                  '선택한 조건으로 이동할 수 있는 경로가 없습니다. 다른 출입구 또는 이동 조건을 선택해 주세요.'}
-              </p>
-            </div>
+              {panelMode === 'manual' && alternativesSection}
+            </>
           ) : (
             <section className="sidebar-card briefing-card" aria-label="경로 브리핑">
               <div className="card-header">
                 <span className="card-icon primary" aria-hidden="true">✦</span>
                 <strong>{start === end ? '같은 장소입니다' : '경로 브리핑'}</strong>
                 <span className="card-badge">
-                  {modeSummaryLabel(route, modes, mode, avoid)}
+                  {modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta)}
                 </span>
               </div>
               <div className="journey-endpoints">
@@ -543,6 +723,7 @@ export default function RoutePanel({
                 <p>{m.text}</p>
               </div>
             ))}
+            {alternativesSection}
             {pendingReport && pendingReport.candidates.length > 0 && (
               <section
                 className={`chat-report-card${pendingReport.promptCount > 0 ? ' is-emphasized' : ''}`}

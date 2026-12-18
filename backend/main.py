@@ -3,7 +3,7 @@ import os
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import StrictBool, ValidationError
 
 from backend.agent import AgentUnavailable, ChatRequest, ChatResponse, enrich_briefing, run_chat
 from backend.briefing import MAX_TOKEN, Briefing, BriefingRequest, default_briefing, verified_choices
@@ -14,7 +14,11 @@ from backend.restrictions import known_edge_ids
 from backend.routing import endpoint_info, is_route_endpoint, place_info
 
 app = FastAPI()
-RouteRequest = FindRouteArgs
+
+
+class RouteRequest(FindRouteArgs):
+    # Deliberately absent from the model's find_route tool.
+    compare_alternatives: StrictBool = False
 
 
 @app.exception_handler(StoreUnavailable)
@@ -62,26 +66,36 @@ def places(endpoints_only: bool = False):
 
 
 @app.post("/api/routes")
-def routes(request: FindRouteArgs):
+def routes(request: RouteRequest):
+    if getattr(request, "compare_alternatives", False) and (
+        "stair" not in request.exclude_conditions or request.allow_exceptions
+    ):
+        raise HTTPException(status_code=422, detail="계단 제외 조건을 유지해야 비교할 수 있습니다.")
     if request.has_distance_conflict:
         raise HTTPException(status_code=422, detail="거리 기준 탐색은 별도의 회피 조건을 받지 않습니다.")
     graph = load_graph()
     result = call_routing("find_route", request.model_dump(), graph=graph)
     if result["status"] == "invalid_request":
         raise HTTPException(status_code=400, detail="출발지, 도착지 또는 제외 구간 ID가 올바르지 않습니다.")
+    for candidate in result.get("alternatives", []):
+        _map_route(candidate["route"], graph)
     if result["status"] == "ok":
-        result["briefing"] = default_briefing(RouteResult.model_validate(result), graph).model_dump()
-        path = [node["id"] for node in result["nodes"]]
-        result["nodes"] = [dict(graph.nodes[node_id]) for node_id in path]
-        if request.metric == "distance":
-            result["edges"] = [
-                {**graph.edges[edge["from"], edge["to"]], **edge} for edge in result["edges"]
-            ]
-            result["distance_basis"] = "registered_distance_or_endpoint_coordinates"
-            return result
-        result["cost"] = result["total_cost"]
-        result["cost_basis"] = "condition_demo_cost"
+        _map_route(result, graph)
     return result
+
+
+def _map_route(result, graph):
+    result["briefing"] = default_briefing(RouteResult.model_validate(result), graph).model_dump()
+    path = [node["id"] for node in result["nodes"]]
+    result["nodes"] = [dict(graph.nodes[node_id]) for node_id in path]
+    if result["metric"] == "distance":
+        result["edges"] = [
+            {**graph.edges[edge["from"], edge["to"]], **edge} for edge in result["edges"]
+        ]
+        result["distance_basis"] = "registered_distance_or_endpoint_coordinates"
+        return
+    result["cost"] = result["total_cost"]
+    result["cost_basis"] = "condition_demo_cost"
 
 
 @app.post("/api/briefing", openapi_extra={"requestBody": {

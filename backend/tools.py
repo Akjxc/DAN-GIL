@@ -77,6 +77,7 @@ class RouteEdge(EdgeMeasurements, StrictModel):
 
 
 class RouteResult(StrictModel):
+    alternative_request: FindRouteArgs | None = None
     briefing: Briefing | None = None
     metrics: RouteMetrics | None = None
     reports_available: bool = False
@@ -261,12 +262,26 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     except ValueError:
         return {"status": "invalid_request"}
 
-    def no_route(message):
+    def no_route(message, *, search_failed=False):
         if not reports_available:
             message += " " + UNVERIFIED
-        return {"status": "no_route", "metric": metric, "message": message,
+        result = {"status": "no_route", "metric": metric, "message": message,
                 "reports_available": reports_available,
                 "nodes": [], "edges": [], "bypassed_reasons": affected_reasons(graph, blocks, solve, no_route=True)}
+        if "stair" in excluded_conditions and not arguments.get("allow_exceptions") and metric != "distance":
+            if arguments.get("compare_alternatives") is True:
+                result["alternatives"] = []
+                for kind, label, path in module.find_alternatives(available, **route_args):
+                    route = _route_result(module, graph, path, local, "cost", [], ["stair"],
+                                          reports_available, result["bypassed_reasons"])
+                    result["alternatives"].append({
+                        "kind": kind, "label": label, "route": route,
+                        "includes_stairs": route["metrics"]["stair_sections"] > 0,
+                    })
+            elif search_failed:
+                retry = {k: v for k, v in arguments.items() if k != "compare_alternatives"}
+                result["alternative_request"] = FindRouteArgs.model_validate(retry).model_dump(mode="json")
+        return result
 
     def solve(view):
         if route_args["start"] not in view or route_args["end"] not in view:
@@ -292,9 +307,15 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     except nx.NetworkXNoPath:
         if metric == "distance":
             return no_route("이용 가능한 구간 중 거리 정보가 있는 구간만으로 연결되지 않습니다.")
-        return no_route("요청한 조건을 만족하는 경로가 없습니다.")
+        return no_route("요청한 조건을 만족하는 경로가 없습니다.", search_failed=True)
     except nx.NodeNotFound:
         return {"status": "invalid_request"}
+    return _route_result(module, graph, path, local, metric, excluded_kinds, excluded_conditions,
+                         reports_available, affected_reasons(graph, blocks, solve), distance_m, outdoor_distance_m)
+
+
+def _route_result(module, graph, path, local, metric, excluded_kinds, excluded_conditions,
+                  reports_available, reasons, distance_m=None, outdoor_distance_m=None):
     exception_kinds = ["outdoorPath"] if metric == "indoor_priority" else excluded_kinds
     exception_conditions = [] if metric == "indoor_priority" else excluded_conditions
     edges = []
@@ -306,7 +327,7 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
         edges.append(edge)
     metrics = route_metrics(edges)
     return {
-        "status": "ok", "metric": metric, "bypassed_reasons": affected_reasons(graph, blocks, solve),
+        "status": "ok", "metric": metric, "bypassed_reasons": reasons,
         "reports_available": reports_available,
         **({} if reports_available else {"message": UNVERIFIED}),
         "total_cost": sum(

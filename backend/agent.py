@@ -13,7 +13,7 @@ from pydantic import Field, ValidationError
 from backend.briefing import Briefing, reserve_call
 from backend.restrictions import Restriction
 from backend.tools import (
-    TOOL_DECLARATIONS, DepartureAt, ProposeReportArgs, ReportCandidate, RouteResult,
+    TOOL_DECLARATIONS, DepartureAt, FindRouteArgs, ProposeReportArgs, ReportCandidate, RouteResult,
     StrictModel, Text, ToolExecutor, report_candidates,
 )
 
@@ -68,6 +68,7 @@ class ChatRequest(StrictModel):
 
 
 class ChatResponse(StrictModel):
+    alternative_request: FindRouteArgs | None = None
     reports_available: bool = False
     status: Literal["reply", "route", "no_route", "error", "report_candidate", "report_clarification"]
     report_candidates: list[ReportCandidate] = Field(default_factory=list)
@@ -195,6 +196,7 @@ class RouteAgent:
                         if last_route.status == "no_route":
                             return ChatResponse(
                                 status="no_route",
+                                alternative_request=last_route.alternative_request,
                                 reports_available=last_route.reports_available,
                                 message=last_route.message or "요청한 조건을 만족하는 경로가 없어요.",
                                 bypassed_reasons=last_route.bypassed_reasons,

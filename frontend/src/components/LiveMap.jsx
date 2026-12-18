@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { places } from '../campusGraph';
+import { isValidCoordinatePair, normalizeHeading } from '../location';
 import { hasCoordinates } from '../portals';
 import { buildRouteVisualModel, buildSegmentArrows } from '../routeOverlay';
 import {
@@ -97,6 +98,9 @@ export default function LiveMap({
   pendingExcludedIds = [],
   activeChooserSegmentId = null,
   blockMarkers = [],
+  userLocation = null,
+  locationTracking = false,
+  locationNonce = 0,
   onPick,
   onPickBlockMarker,
   onSelectPortal,
@@ -106,6 +110,7 @@ export default function LiveMap({
   const el = useRef(null);
   const fittedRouteRef = useRef(null);
   const overlaysRef = useRef([]);
+  const locationOverlayRef = useRef(null);
   const listenersRef = useRef([]);
   const callbacksRef = useRef({ onPick, onPickBlockMarker, onSelectPortal, onSelectSegment, onError });
   callbacksRef.current = { onPick, onPickBlockMarker, onSelectPortal, onSelectSegment, onError };
@@ -186,6 +191,84 @@ export default function LiveMap({
     instance.panTo(new m.LatLng(latitude, longitude));
     setZoomLevel(2);
   }, [map, focusRequest]);
+
+  useEffect(() => {
+    if (locationOverlayRef.current) {
+      locationOverlayRef.current.setMap(null);
+      locationOverlayRef.current = null;
+    }
+    if (
+      !map ||
+      !locationTracking ||
+      !userLocation ||
+      !isValidCoordinatePair(userLocation.latitude, userLocation.longitude)
+    ) {
+      return undefined;
+    }
+    const { m, instance } = map;
+    const validHeading = normalizeHeading(userLocation.heading);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'kakao-user-location';
+    wrap.dataset.testid = 'kakao-user-location';
+    wrap.setAttribute('role', 'img');
+    wrap.setAttribute(
+      'aria-label',
+      validHeading !== null ? `현재 위치 (방향 ${Math.round(validHeading)}도)` : '현재 위치',
+    );
+
+    if (validHeading !== null) {
+      const headingEl = document.createElement('div');
+      headingEl.className = 'kakao-user-heading';
+      headingEl.dataset.testid = 'kakao-user-heading';
+      headingEl.dataset.heading = String(validHeading);
+      headingEl.style.transform = `translate(-50%, -50%) rotate(${validHeading}deg)`;
+      headingEl.innerHTML =
+        '<svg width="64" height="64" viewBox="-32 -32 64 64" aria-hidden="true"><path d="M0 0 L-12 -30 A32 32 0 0 1 12 -30 Z" fill="rgba(37, 99, 235, 0.30)"/></svg>';
+      wrap.appendChild(headingEl);
+    }
+
+    const pulse = document.createElement('span');
+    pulse.className = 'kakao-user-pulse';
+    pulse.setAttribute('aria-hidden', 'true');
+
+    const dot = document.createElement('span');
+    dot.className = 'kakao-user-dot';
+    dot.setAttribute('aria-hidden', 'true');
+
+    wrap.append(pulse, dot);
+
+    const overlay = new m.CustomOverlay({
+      map: instance,
+      position: new m.LatLng(userLocation.latitude, userLocation.longitude),
+      content: wrap,
+      xAnchor: 0.5,
+      yAnchor: 0.5,
+      zIndex: 35,
+    });
+    locationOverlayRef.current = overlay;
+
+    return () => {
+      overlay.setMap(null);
+      if (locationOverlayRef.current === overlay) {
+        locationOverlayRef.current = null;
+      }
+    };
+  }, [map, locationTracking, userLocation]);
+
+  useEffect(() => {
+    if (
+      !map ||
+      !locationTracking ||
+      locationNonce <= 0 ||
+      !userLocation ||
+      !isValidCoordinatePair(userLocation.latitude, userLocation.longitude)
+    ) {
+      return;
+    }
+    const { m, instance } = map;
+    instance.panTo(new m.LatLng(userLocation.latitude, userLocation.longitude));
+  }, [map, locationTracking, locationNonce, userLocation]);
 
   useEffect(() => {
     if (!map) return undefined;

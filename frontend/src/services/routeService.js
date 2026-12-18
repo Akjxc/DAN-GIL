@@ -1,3 +1,4 @@
+import { buildAlternativeComparePayload } from '../alternatives.js';
 import { normalizeEdgeIds } from '../segmentSelection.js';
 
 export async function requestPlaces(signal) {
@@ -15,6 +16,13 @@ export async function requestPlaces(signal) {
   return nodes
     .filter(node => node.kind === 'entrance' || Object.hasOwn(landmarks, node.id))
     .map(node => ({ ...node, name: landmarks[node.id] || node.name }));
+}
+
+export async function requestAllPlaces(signal) {
+  const response = await fetch('/api/places', { signal });
+  if (!response.ok) throw new Error('전체 장소 목록을 불러오지 못했습니다.');
+  const nodes = await response.json();
+  return Array.isArray(nodes) ? nodes : [];
 }
 
 export async function requestRoute(start, end, avoidStairs, signal, mode = 'shortest',
@@ -40,4 +48,32 @@ export async function requestRoute(start, end, avoidStairs, signal, mode = 'shor
   if (result?.status === 'no_route') return result;
   if (result?.status !== 'ok') throw new Error('올바른 경로를 받지 못했습니다.');
   return result;
+}
+
+export async function requestRouteAlternatives(
+  alternativeRequest,
+  signal,
+  { extraExcludedEdgeIds = [] } = {},
+) {
+  const payload = buildAlternativeComparePayload(alternativeRequest, {
+    extraExcludedEdgeIds,
+  });
+  const response = await fetch('/api/routes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(
+      typeof result?.detail === 'string'
+        ? result.detail
+        : '예외 경로 후보를 불러오지 못했습니다. 백엔드 실행 상태를 확인해 주세요.',
+    );
+  }
+  if (result?.status === 'ok' || result?.status === 'no_route') {
+    return result;
+  }
+  throw new Error('올바른 예외 경로 비교 결과를 받지 못했습니다.');
 }

@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
-import { requestPlaces, requestRoute } from '../src/services/routeService.js';
+import { requestPlaces, requestRoute, requestRouteAlternatives } from '../src/services/routeService.js';
 import { fetchActiveBlocks, submitReport } from '../src/services/reportService.js';
 import { sendChatMessage } from '../src/services/chatService.js';
 
@@ -71,6 +71,24 @@ try {
   const campus = JSON.parse(readFileSync(new URL('../../data/campus.json', import.meta.url), 'utf8'));
   const exits = campus.edges.filter(e => [e.from, e.to].includes(start)).map(e => e.id);
   assert.equal((await route(exits)).status, 'no_route');
+  // A strict search must never silently select a stair route, even after comparison.
+  const strict = await requestRoute('bearStatue', 'libraryEntranceF3', true, undefined,
+    'accessible', { excludedEdgeIds: [edge], departureAt });
+  assert.equal(strict.status, 'no_route');
+  assert.ok(!strict.alternatives?.length);
+  const retry = strict.alternative_request;
+  assert.equal(retry.allow_exceptions, false);
+  assert.deepEqual(retry.excluded_edge_ids, [edge]);
+  assert.equal(Date.parse(retry.departure_at), Date.parse(departureAt));
+  const comparison = await requestRouteAlternatives(retry);
+  assert.equal(comparison.status, 'no_route');
+  assert.deepEqual(comparison.edges, []);
+  assert.deepEqual(comparison.nodes, []);
+  const [candidate] = comparison.alternatives;
+  assert.equal(candidate.includes_stairs, true);
+  assert.equal(candidate.route.status, 'ok');
+  assert.ok(candidate.route.metrics.stair_sections > 0);
+  assert.ok(!ids(candidate.route).includes(edge));
   await assert.rejects(sendChatMessage('경로 알려줘', [], {
     routeEdgeIds: ids(detour), excludedEdgeIds: [edge], departureAt,
   }), /GEMINI_API_KEY/);
@@ -83,7 +101,7 @@ try {
   assert.equal(shared.metrics.stair_sections, 0);
   assert.ok(!shared.nodes.some(n => n.id === target_id));
   assert.ok(shared.nodes.some(n => n.id.startsWith('softwareMedia')));
-  console.log('PASS: health, places, private detour/reset, no_route, unavailable chat, shared report and stair-free detour');
+  console.log('PASS: health, places, private detour/reset, no_route, explicit comparison, unavailable chat, shared report and stair-free detour');
 } finally {
   globalThis.fetch = originalFetch;
   backend.kill();
