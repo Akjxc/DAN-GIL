@@ -15,10 +15,15 @@ import {
   buildSegmentArrows,
   SVG_VIEWBOX,
 } from './campusGraph';
+import BottomSheet from './components/BottomSheet';
 import LiveMap from './components/LiveMap';
 import PortalTimeline, { buildTimelineItems } from './components/PortalTimeline';
 import ReportDialog from './components/ReportDialog';
 import RoutePanel from './components/RoutePanel';
+import {
+  detectKeyboardOpen,
+  isMobileWidth,
+} from './bottomSheet';
 import { buildPortals, hasCoordinates } from './portals';
 import {
   blockKey,
@@ -45,10 +50,27 @@ import {
   toggleEdgeId,
 } from './segmentSelection';
 import { hasKakaoMapKey } from './services/mapService';
+import { requestEnrichedBriefing } from './services/briefingService';
 import { sendChatMessage } from './services/chatService';
 import { fetchActiveBlocks, submitReport } from './services/reportService';
 import { requestPlaces, requestRoute } from './services/routeService';
 
+import {
+  canApplyEnrichedBriefing,
+  normalizeBriefing,
+  shouldRequestEnrichedBriefing,
+} from './briefing';
+import {
+  buildAffirmativePromptText,
+  buildCancelFeedbackText,
+  buildGlobalReportSubmittedText,
+  buildPendingReport,
+  buildPersonalDetourFeedbackText,
+  classifyChatFollowup,
+  doesChatAnswerIndicateUnavailable,
+  formatChatBotMessage,
+  selectPendingCandidate,
+} from './chatReportFlow';
 import {
   extractBypassedReasons,
   formatKstDepartureAt,
@@ -87,12 +109,20 @@ export default function CampusExperience() {
   const [rawBlocks, setRawBlocks] = useState([]);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [blocksUnavailable, setBlocksUnavailable] = useState(false);
+  const [chatReportsUnavailable, setChatReportsUnavailable] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [reportInitialTarget, setReportInitialTarget] = useState(null);
   const [selectedBlockMarkerKey, setSelectedBlockMarkerKey] = useState(null);
   const [reportFeedback, setReportFeedback] = useState('');
+  const [pendingReport, setPendingReport] = useState(null);
   const lastRouteConditionsRef = useRef(null);
   const chatRequest = useRef(null);
+  const chatSubmittingRef = useRef(false);
+  const detourBusyRef = useRef(false);
+  const pendingReportSeqRef = useRef(0);
+  const reportContextRevisionRef = useRef(0);
+  const reportDialogSourceRef = useRef(null);
+  const briefingRequest = useRef(null);
   const routeRequest = useRef(null);
   const routeRevision = useRef(0);
   const blocksRequestRef = useRef(null);
@@ -120,6 +150,7 @@ export default function CampusExperience() {
       controller.abort();
       routeRequest.current?.abort();
       chatRequest.current?.abort();
+      briefingRequest.current?.abort();
     };
   }, []);
 
@@ -143,7 +174,43 @@ export default function CampusExperience() {
   const [live, setLive] = useState(hasKakaoMapKey());
   const [mapError, setMapError] = useState('');
   const [panelMode, setPanelMode] = useState('manual');
+  const [viewport, setViewport] = useState(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 900;
+    const vh = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.height : h;
+    return { width: w, height: h, visualHeight: vh };
+  });
+  const [sheetSnap, setSheetSnap] = useState('default');
+  const [mobileChatInputFocused, setMobileChatInputFocused] = useState(false);
   const chatBottomRef = useRef(null);
+
+  useEffect(() => {
+    const updateViewport = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const vh = window.visualViewport ? window.visualViewport.height : h;
+      setViewport((prev) =>
+        prev.width === w && prev.height === h && prev.visualHeight === vh
+          ? prev
+          : { width: w, height: h, visualHeight: vh },
+      );
+    };
+    window.addEventListener('resize', updateViewport);
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    window.visualViewport?.addEventListener('scroll', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+      window.visualViewport?.removeEventListener('scroll', updateViewport);
+    };
+  }, []);
+
+  const isMobile = isMobileWidth(viewport.width);
+  const isLandscape = viewport.width > viewport.height;
+  const keyboardOpen =
+    isMobile &&
+    (detectKeyboardOpen(viewport.height, viewport.visualHeight) || mobileChatInputFocused);
+  const effectiveMobileHeight = Math.min(viewport.height, viewport.visualHeight || viewport.height);
 
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -155,7 +222,7 @@ export default function CampusExperience() {
     if (panelMode === 'chatbot') {
       chatBottomRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [messages, busy, panelMode]);
+  }, [messages, busy, pendingReport, panelMode]);
 
   const routeNames = useMemo(
     () => ({
@@ -177,13 +244,27 @@ export default function CampusExperience() {
             (filter === 'entrance' ? n.kind === 'entrance' : n.kind === 'outdoorPath'))),
     );
 
+  const invalidatePendingChatReport = useCallback(() => {
+    reportContextRevisionRef.current += 1;
+    setPendingReport(null);
+    if (reportDialogSourceRef.current?.source === 'chat') {
+      reportDialogSourceRef.current = null;
+      setReportDialogOpen(false);
+      setReportInitialTarget(null);
+    }
+  }, []);
+
   const clear = () => {
     routeRevision.current++;
+    invalidatePendingChatReport();
     chatRequest.current?.abort();
     chatRequest.current = null;
+    chatSubmittingRef.current = false;
     setBusy(false);
     routeRequest.current?.abort();
     routeRequest.current = null;
+    briefingRequest.current?.abort();
+    briefingRequest.current = null;
     setRouteBusy(false);
     setRouteError('');
     setRoute(null);
@@ -205,6 +286,8 @@ export default function CampusExperience() {
   };
 
   function displayRoute(result, source) {
+    briefingRequest.current?.abort();
+    briefingRequest.current = null;
     setSelected(null);
     setActivePortalKey(null);
     setFocusRequest(null);
@@ -222,9 +305,11 @@ export default function CampusExperience() {
     }
     const nodes = result.nodes.map((node) => ({ ...byId[node.id], ...node }));
     const edges = result.edges || [];
+    const briefing = normalizeBriefing(result.briefing);
     setNoRouteInfo(null);
     setRoute({
       ...result,
+      briefing,
       nodes,
       source,
       path: nodes.map((node) => node.id),
@@ -232,6 +317,39 @@ export default function CampusExperience() {
       portals: buildPortals(nodes, edges),
     });
     setEditingRoute(false);
+
+    if (shouldRequestEnrichedBriefing(briefing)) {
+      const expectedToken = briefing.token;
+      const revision = routeRevision.current;
+      const controller = new AbortController();
+      briefingRequest.current = controller;
+      requestEnrichedBriefing(expectedToken, controller.signal)
+        .then((enriched) => {
+          if (controller.signal.aborted) return;
+          if (
+            !canApplyEnrichedBriefing(enriched, {
+              currentToken: expectedToken,
+              requestRevision: revision,
+              currentRevision: routeRevision.current,
+            })
+          ) {
+            return;
+          }
+          setRoute((prev) =>
+            prev && prev.briefing?.token === expectedToken
+              ? { ...prev, briefing: enriched }
+              : prev,
+          );
+        })
+        .catch(() => {
+          // Silently preserve default fallback briefing lines on any failure.
+        })
+        .finally(() => {
+          if (briefingRequest.current === controller) {
+            briefingRequest.current = null;
+          }
+        });
+    }
   }
 
   const activeBlocks = useMemo(
@@ -268,6 +386,7 @@ export default function CampusExperience() {
     const revision = routeRevision.current;
     chatRequest.current?.abort();
     chatRequest.current = null;
+    chatSubmittingRef.current = false;
     setBusy(false);
     routeRequest.current?.abort();
     const controller = new AbortController();
@@ -288,6 +407,7 @@ export default function CampusExperience() {
         },
       );
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      invalidatePendingChatReport();
       displayRoute(result, routeRef.current?.source || 'search');
       if (reason === 'sync') {
         setReportFeedback('실시간 통제 제보가 반영되어 경로를 다시 탐색했습니다.');
@@ -306,7 +426,7 @@ export default function CampusExperience() {
         setRouteBusy(false);
       }
     }
-  }, []);
+  }, [invalidatePendingChatReport]);
 
   const refreshBlocks = useCallback(
     async ({ allowAutoReroute = true } = {}) => {
@@ -324,6 +444,7 @@ export default function CampusExperience() {
         setClockNow(nowMs);
         setRawBlocks(nextActive);
         setBlocksUnavailable(false);
+        setChatReportsUnavailable(false);
 
         if (allowAutoReroute && routeRef.current) {
           const relevant = findRelevantNewBlocks(
@@ -386,15 +507,36 @@ export default function CampusExperience() {
     return () => window.clearTimeout(timerId);
   }, [activeBlocks, refreshBlocks]);
 
-  const openReportDialog = (initialTarget = null) => {
+  const openReportDialog = (initialTarget = null, sourceMeta = null) => {
     setSelected(null);
     setSelectedBlockMarkerKey(null);
+    reportDialogSourceRef.current = sourceMeta;
     setReportInitialTarget(initialTarget);
     setReportDialogOpen(true);
   };
 
   async function handleSubmitReport(payload) {
-    const created = await submitReport(payload);
+    const dialogSource = reportDialogSourceRef.current;
+    if (
+      dialogSource?.source === 'chat' &&
+      dialogSource.contextRevision !== reportContextRevisionRef.current
+    ) {
+      reportDialogSourceRef.current = null;
+      setReportDialogOpen(false);
+      setReportInitialTarget(null);
+      setPendingReport(null);
+      throw new Error('경로 또는 개인 제외 조건이 변경되어 이전 제보 확인이 만료되었습니다. 다시 확인해 주세요.');
+    }
+
+    let created;
+    try {
+      created = await submitReport(payload);
+    } catch (error) {
+      if (error?.status === 503 || error?.code === 'reports_unavailable') {
+        setBlocksUnavailable(true);
+      }
+      throw error;
+    }
     blocksRequestRef.current?.abort();
     blocksRequestRef.current = null;
     blocksSeqRef.current += 1;
@@ -405,9 +547,27 @@ export default function CampusExperience() {
     setClockNow(nowMs);
     setRawBlocks((prev) => mergeReportIntoBlocks(prev, created, nowMs));
     setBlocksUnavailable(false);
+    setChatReportsUnavailable(false);
     setReportDialogOpen(false);
     setReportInitialTarget(null);
     setReportFeedback('실시간 통제 제보가 등록되었습니다 (2시간 후 자동 만료).');
+
+    reportDialogSourceRef.current = null;
+    if (dialogSource?.source === 'chat') {
+      setPendingReport((prev) =>
+        prev && (!dialogSource.pendingReportId || prev.id === dialogSource.pendingReportId)
+          ? null
+          : prev,
+      );
+      setMessages((m) => [
+        ...m,
+        {
+          role: 'bot',
+          text: buildGlobalReportSubmittedText(dialogSource.candidate || payload),
+          local: true,
+        },
+      ]);
+    }
 
     if (searchedRef.current) {
       await rerouteWithCurrentConditions({ reason: 'submit' });
@@ -563,6 +723,7 @@ export default function CampusExperience() {
       });
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
       displayRoute(result, 'search');
+      if (isMobile) setSheetSnap('default');
     } catch (error) {
       if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
         setRouteError(
@@ -599,6 +760,7 @@ export default function CampusExperience() {
     const revision = routeRevision.current;
     chatRequest.current?.abort();
     chatRequest.current = null;
+    chatSubmittingRef.current = false;
     setBusy(false);
     routeRequest.current?.abort();
     const controller = new AbortController();
@@ -619,6 +781,7 @@ export default function CampusExperience() {
         },
       );
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      invalidatePendingChatReport();
       setAppliedExcludedIds(targetExcludedIds);
       setPendingExcludedIds([]);
       setChooserSegmentId(null);
@@ -662,6 +825,7 @@ export default function CampusExperience() {
     const revision = routeRevision.current;
     chatRequest.current?.abort();
     chatRequest.current = null;
+    chatSubmittingRef.current = false;
     setBusy(false);
     routeRequest.current?.abort();
     const controller = new AbortController();
@@ -688,6 +852,7 @@ export default function CampusExperience() {
         },
       );
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      invalidatePendingChatReport();
       setAppliedExcludedIds([]);
       setPendingExcludedIds([]);
       setChooserSegmentId(null);
@@ -708,16 +873,190 @@ export default function CampusExperience() {
     }
   }
 
+  function handleSelectPendingCandidate(candidateKey) {
+    setPendingReport((prev) => selectPendingCandidate(prev, candidateKey));
+  }
+
+  function handleCancelPendingReport() {
+    setPendingReport(null);
+    setMessages((m) => [
+      ...m,
+      { role: 'bot', text: buildCancelFeedbackText(), local: true },
+    ]);
+  }
+
+  function handleOpenGlobalReportFromChat(candidate) {
+    if (!candidate) return;
+    openReportDialog(
+      {
+        target_type: candidate.target_type,
+        target_id: candidate.target_id,
+        reason: candidate.reason,
+      },
+      {
+        source: 'chat',
+        pendingReportId: pendingReport?.id || null,
+        contextRevision: reportContextRevisionRef.current,
+        candidate,
+      },
+    );
+  }
+
+  async function handlePersonalDetourFromChat(candidate) {
+    if (!candidate || detourBusyRef.current || routeBusy) return;
+    const edgeIds = Array.isArray(candidate.personal_edge_ids) ? candidate.personal_edge_ids : [];
+    if (edgeIds.length === 0) return;
+
+    const currentExcluded = appliedExcludedIdsRef.current;
+    const targetExcludedIds = mergeExcludedEdgeIds(currentExcluded, edgeIds);
+    const alreadyExcluded = targetExcludedIds.length === currentExcluded.length;
+
+    if (!searchedRef.current) {
+      setAppliedExcludedIds(targetExcludedIds);
+      setPendingExcludedIds((prev) => prev.filter((id) => !targetExcludedIds.includes(id)));
+      setPendingReport(null);
+      setMessages((m) => [
+        ...m,
+        {
+          role: 'bot',
+          text: buildPersonalDetourFeedbackText(candidate, {
+            hasRoute: false,
+            alreadyExcluded,
+          }),
+          local: true,
+        },
+      ]);
+      return;
+    }
+
+    if (alreadyExcluded && routeRef.current) {
+      setPendingReport(null);
+      setMessages((m) => [
+        ...m,
+        {
+          role: 'bot',
+          text: buildPersonalDetourFeedbackText(candidate, {
+            hasRoute: true,
+            alreadyExcluded: true,
+          }),
+          local: true,
+        },
+      ]);
+      return;
+    }
+
+    const conditions =
+      lastRouteConditionsRef.current ||
+      buildRouteConditionsSnapshot({
+        start,
+        end,
+        mode,
+        indoorAvoidStairs,
+        avoid,
+        departure,
+        departureAt,
+      });
+    lastRouteConditionsRef.current = conditions;
+
+    detourBusyRef.current = true;
+    routeRevision.current += 1;
+    const revision = routeRevision.current;
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    chatSubmittingRef.current = false;
+    setBusy(false);
+    routeRequest.current?.abort();
+    const controller = new AbortController();
+    routeRequest.current = controller;
+    setRouteBusy(true);
+    setRouteError('');
+
+    try {
+      const result = await requestRoute(
+        conditions.start,
+        conditions.end,
+        conditions.avoid,
+        controller.signal,
+        conditions.mode,
+        {
+          departureAt: conditions.departureAt,
+          excludedEdgeIds: targetExcludedIds,
+        },
+      );
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      setAppliedExcludedIds(targetExcludedIds);
+      setPendingExcludedIds((prev) => prev.filter((id) => !targetExcludedIds.includes(id)));
+      setChooserSegmentId(null);
+      setPendingReport(null);
+      displayRoute(result, routeRef.current?.source || 'search');
+      const isNoRoute =
+        !result || result.status === 'no_route' || !Array.isArray(result.nodes) || !result.nodes.length;
+      setMessages((m) => [
+        ...m,
+        {
+          role: 'bot',
+          text: buildPersonalDetourFeedbackText(candidate, {
+            hasRoute: true,
+            noRoute: isNoRoute,
+          }),
+          local: true,
+        },
+      ]);
+    } catch (error) {
+      if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
+        const message =
+          error instanceof TypeError
+            ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
+            : error.message;
+        setRouteError(message);
+        setMessages((m) => [...m, { role: 'bot', text: message, local: true }]);
+      }
+    } finally {
+      detourBusyRef.current = false;
+      if (routeRequest.current === controller) {
+        routeRequest.current = null;
+        setRouteBusy(false);
+      }
+    }
+  }
+
   async function send(event) {
     event.preventDefault();
-    if (!input.trim() || busy) return;
+    if (!input.trim() || busy || chatSubmittingRef.current) return;
     const text = input.trim();
+    const followup = classifyChatFollowup(text, pendingReport);
+    if (followup === 'cancel') {
+      setInput('');
+      setPendingReport(null);
+      setMessages((m) => [
+        ...m,
+        { role: 'user', text, local: true },
+        { role: 'bot', text: buildCancelFeedbackText(), local: true },
+      ]);
+      return;
+    }
+    if (followup === 'affirmative') {
+      setInput('');
+      setPendingReport((prev) =>
+        prev ? { ...prev, promptCount: (prev.promptCount || 0) + 1 } : prev,
+      );
+      setMessages((m) => [
+        ...m,
+        { role: 'user', text, local: true },
+        { role: 'bot', text: buildAffirmativePromptText(pendingReport), local: true },
+      ]);
+      return;
+    }
+
     setInput('');
     routeRequest.current?.abort();
     routeRequest.current = null;
+    briefingRequest.current?.abort();
+    briefingRequest.current = null;
     setRouteBusy(false);
     const controller = new AbortController();
     chatRequest.current = controller;
+    chatSubmittingRef.current = true;
     setBusy(true);
     const revision = routeRevision.current;
     setMessages((m) => [...m, { role: 'user', text }]);
@@ -732,8 +1071,31 @@ export default function CampusExperience() {
         signal: controller.signal,
       });
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
-      setMessages((m) => [...m, { role: 'bot', text: answer.message, local: answer.status === 'error' }]);
-      if (answer.status === 'route' && answer.route?.nodes?.length) {
+
+      const answerIndicatesUnavailable = doesChatAnswerIndicateUnavailable(answer);
+      if (answerIndicatesUnavailable) {
+        setChatReportsUnavailable(true);
+      }
+      const effectiveUnavailable =
+        blocksUnavailable || chatReportsUnavailable || answerIndicatesUnavailable;
+      const botText = formatChatBotMessage(answer.message, {
+        reportsUnavailable: effectiveUnavailable,
+      });
+
+      setMessages((m) => [
+        ...m,
+        { role: 'bot', text: botText, local: answer.status === 'error' },
+      ]);
+      if (answer.status === 'report_candidate' || answer.status === 'report_clarification') {
+        pendingReportSeqRef.current += 1;
+        const nextPending = buildPendingReport(answer, {
+          id: `chat-report-${pendingReportSeqRef.current}`,
+          nodesById: allNodesById,
+          edgesById: allEdgesById,
+        });
+        setPendingReport(nextPending);
+      } else if (answer.status === 'route' && answer.route?.nodes?.length) {
+        setPendingReport(null);
         const chatConditions = resolveChatRouteConditions(answer.route, {
           start,
           end,
@@ -758,6 +1120,7 @@ export default function CampusExperience() {
           bypassed_reasons: extractBypassedReasons(answer.bypassed_reasons, answer.route.bypassed_reasons),
         }, 'chat');
       } else if (answer.status === 'no_route') {
+        setPendingReport(null);
         if (!lastRouteConditionsRef.current) {
           lastRouteConditionsRef.current = buildRouteConditionsSnapshot({
             start,
@@ -771,6 +1134,8 @@ export default function CampusExperience() {
         }
         clear();
         displayRoute(answer, 'chat');
+      } else if (answer.status === 'reply') {
+        setPendingReport(null);
       }
     } catch (error) {
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
@@ -778,61 +1143,226 @@ export default function CampusExperience() {
     } finally {
       if (chatRequest.current === controller) {
         chatRequest.current = null;
+        chatSubmittingRef.current = false;
         setBusy(false);
       }
     }
   }
 
+  const startLabel = routeNames[start]?.name || start;
+  const endLabel = routeNames[end]?.name || end;
+  const activeModeObj = MODES.find((m) => m.id === mode);
+
+  const exclusionBarNode = showExclusionBar ? (
+    <div
+      className="exclusion-action-bar"
+      role="region"
+      aria-label="개인 제외 구간 작업"
+      data-pending-count={pendingExcludedIds.length}
+      data-applied-count={appliedExcludedIds.length}
+    >
+      <span className="exclusion-bar-status">
+        <span className="exclusion-bar-dot" aria-hidden="true" />
+        {pendingExcludedIds.length > 0 && appliedExcludedIds.length > 0
+          ? `개인 제외 적용 ${appliedExcludedIds.length}개 · 추가 선택 ${pendingExcludedIds.length}개`
+          : pendingExcludedIds.length > 0
+            ? `현재 탭에서 ${pendingExcludedIds.length}개 구간 선택됨`
+            : `현재 탭에 개인 제외 ${appliedExcludedIds.length}개 적용 중`}
+      </span>
+      <div className="exclusion-bar-actions">
+        <button
+          type="button"
+          className="exclusion-reset-btn"
+          disabled={routeBusy}
+          onClick={resetExclusions}
+        >
+          전체 초기화
+        </button>
+        {pendingExcludedIds.length > 0 && (
+          <button
+            type="button"
+            className="exclusion-apply-btn"
+            disabled={routeBusy}
+            onClick={applyExclusions}
+          >
+            {nextExcludedIds.length}개 구간 제외하고 재탐색
+          </button>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  const mobileSheetTopSlot =
+    isMobile && (showExclusionBar || timelineItems.length > 0) ? (
+      <>
+        {exclusionBarNode}
+        {timelineItems.length > 0 && (
+          <PortalTimeline
+            items={timelineItems}
+            activeKey={activePortalKey}
+            onSelect={handleSelectTimelineItem}
+          />
+        )}
+      </>
+    ) : null;
+
+  const mobileSheetSummary =
+    panelMode === 'chatbot'
+      ? '단길 AI 챗봇'
+      : searched
+        ? `${startLabel} → ${endLabel}`
+        : '출발지 · 도착지 검색';
+
+  const handlePanelModeChange = (nextMode) => {
+    setPanelMode(nextMode);
+    if (isMobile && sheetSnap === 'collapsed') {
+      setSheetSnap('default');
+    }
+  };
+
   return (
-    <div className="experience">
+    <div
+      className={`experience${isMobile ? ' is-mobile-layout' : ''}${keyboardOpen ? ' is-keyboard-open' : ''}`}
+      style={isMobile ? { '--mobile-vh': `${effectiveMobileHeight}px` } : undefined}
+    >
       <div className="map-workspace">
-        <RoutePanel
-          {...{
-            departure,
-            panelMode,
-            setPanelMode,
-            start,
-            end,
-            routePlaces,
-            placesError,
-            modes: MODES,
-            mode,
-            indoorAvoidStairs,
-            avoid,
-            editingRoute,
-            setEditingRoute,
-            messages,
-            busy,
-            chatBottomRef,
-            input,
-            setInput,
-            send,
-            routeBusy,
-            search,
-            routeError,
-            searched,
-            route,
-            noRouteInfo,
-            routeNames,
-            blocksUnavailable,
-          }}
-          onDepartureChange={(value) => choose(setDeparture, value)}
-          onStartChange={(value) => choose(setStart, value)}
-          onEndChange={(value) => choose(setEnd, value)}
-          onSwap={() => {
-            setStart(end);
-            setEnd(start);
-            clear();
-          }}
-          onModeChange={(value) => {
-            if (value === 'shortest') setIndoorAvoidStairs(false);
-            choose(setMode, value);
-          }}
-          onToggleIndoorAvoid={() => {
-            if (mode !== 'indoor') return;
-            choose(setIndoorAvoidStairs, !indoorAvoidStairs);
-          }}
-        />
+        {isMobile && (
+          <div className="mobile-floating-search" role="region" aria-label="모바일 상단 경로 검색">
+            <button
+              type="button"
+              className="mobile-search-trigger"
+              aria-label="경로 검색 열기"
+              onClick={() => {
+                setPanelMode('manual');
+                setEditingRoute(true);
+                setSheetSnap('expanded');
+              }}
+            >
+              <span className="mobile-search-icon" aria-hidden="true">⌕</span>
+              <span className="mobile-search-text">
+                <b>{startLabel} → {endLabel}</b>
+                <small>{activeModeObj?.name || '길찾기'}{searched && route ? '' : ' · 눌러서 검색'}</small>
+              </span>
+            </button>
+            <div className="mobile-search-actions">
+              <button
+                type="button"
+                className="mobile-icon-btn"
+                aria-label="출발지와 도착지 바꾸기"
+                title="출발지와 도착지 바꾸기"
+                onClick={() => {
+                  setStart(end);
+                  setEnd(start);
+                  clear();
+                }}
+              >
+                ⇄
+              </button>
+              <button
+                type="button"
+                className="mobile-icon-btn report"
+                aria-label="통제 제보 열기"
+                title="통제 제보"
+                onClick={() => openReportDialog(null)}
+              >
+                <span aria-hidden="true">▲</span>
+                {activeBlocks.length > 0 && (
+                  <span className="mobile-report-badge">{activeBlocks.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="mobile-icon-btn map-kind-btn"
+                aria-label={live ? '캠퍼스맵 보기' : '카카오맵 보기'}
+                onClick={() => {
+                  if (hasKakaoMapKey()) {
+                    setMapError('');
+                    setLive((v) => !v);
+                  } else {
+                    setMapError(
+                      '카카오 지도를 사용하려면 frontend/.env에 VITE_KAKAO_MAP_KEY를 설정해 주세요.',
+                    );
+                  }
+                }}
+              >
+                {live ? '개략' : '지도'}
+              </button>
+            </div>
+          </div>
+        )}
+        <BottomSheet
+          isMobile={isMobile}
+          snap={sheetSnap}
+          onSnapChange={setSheetSnap}
+          viewportHeight={effectiveMobileHeight}
+          isLandscape={isLandscape}
+          keyboardOpen={keyboardOpen}
+          summaryText={mobileSheetSummary}
+          topSlot={mobileSheetTopSlot}
+        >
+          <RoutePanel
+            {...{
+              departure,
+              panelMode,
+              setPanelMode: handlePanelModeChange,
+              start,
+              end,
+              routePlaces,
+              placesError,
+              modes: MODES,
+              mode,
+              indoorAvoidStairs,
+              avoid,
+              editingRoute,
+              setEditingRoute,
+              messages,
+              busy,
+              chatBottomRef,
+              input,
+              setInput,
+              send,
+              routeBusy,
+              search,
+              routeError,
+              searched,
+              route,
+              noRouteInfo,
+              routeNames,
+              blocksUnavailable: blocksUnavailable || chatReportsUnavailable,
+              activeBlocks,
+              pendingReport,
+              onSelectPendingCandidate: handleSelectPendingCandidate,
+              onPersonalDetourFromChat: handlePersonalDetourFromChat,
+              onOpenGlobalReportFromChat: handleOpenGlobalReportFromChat,
+              onCancelPendingReport: handleCancelPendingReport,
+              onChatInputFocus: () => {
+                if (isMobile) {
+                  setMobileChatInputFocused(true);
+                  setSheetSnap('expanded');
+                }
+              },
+              onChatInputBlur: () => {
+                setMobileChatInputFocused(false);
+              },
+            }}
+            onDepartureChange={(value) => choose(setDeparture, value)}
+            onStartChange={(value) => choose(setStart, value)}
+            onEndChange={(value) => choose(setEnd, value)}
+            onSwap={() => {
+              setStart(end);
+              setEnd(start);
+              clear();
+            }}
+            onModeChange={(value) => {
+              if (value === 'shortest') setIndoorAvoidStairs(false);
+              choose(setMode, value);
+            }}
+            onToggleIndoorAvoid={() => {
+              if (mode !== 'indoor') return;
+              choose(setIndoorAvoidStairs, !indoorAvoidStairs);
+            }}
+          />
+        </BottomSheet>
         <main className="map-panel">
           <div className="map-toolbar">
             <div className="map-toolbar-title">
@@ -1675,46 +2205,9 @@ export default function CampusExperience() {
                 </ul>
               </section>
             )}
-            {(showExclusionBar || timelineItems.length > 0) && (
+            {!isMobile && (showExclusionBar || timelineItems.length > 0) && (
               <div className="map-bottom-dock">
-                {showExclusionBar && (
-                  <div
-                    className="exclusion-action-bar"
-                    role="region"
-                    aria-label="개인 제외 구간 작업"
-                    data-pending-count={pendingExcludedIds.length}
-                    data-applied-count={appliedExcludedIds.length}
-                  >
-                    <span className="exclusion-bar-status">
-                      <span className="exclusion-bar-dot" aria-hidden="true" />
-                      {pendingExcludedIds.length > 0 && appliedExcludedIds.length > 0
-                        ? `개인 제외 적용 ${appliedExcludedIds.length}개 · 추가 선택 ${pendingExcludedIds.length}개`
-                        : pendingExcludedIds.length > 0
-                          ? `현재 탭에서 ${pendingExcludedIds.length}개 구간 선택됨`
-                          : `현재 탭에 개인 제외 ${appliedExcludedIds.length}개 적용 중`}
-                    </span>
-                    <div className="exclusion-bar-actions">
-                      <button
-                        type="button"
-                        className="exclusion-reset-btn"
-                        disabled={routeBusy}
-                        onClick={resetExclusions}
-                      >
-                        전체 초기화
-                      </button>
-                      {pendingExcludedIds.length > 0 && (
-                        <button
-                          type="button"
-                          className="exclusion-apply-btn"
-                          disabled={routeBusy}
-                          onClick={applyExclusions}
-                        >
-                          {nextExcludedIds.length}개 구간 제외하고 재탐색
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+                {exclusionBarNode}
                 <PortalTimeline
                   items={timelineItems}
                   activeKey={activePortalKey}
@@ -1891,7 +2384,9 @@ export default function CampusExperience() {
         edgesById={allEdgesById}
         route={route}
         activeBlocks={activeBlocks}
+        blocksUnavailable={blocksUnavailable || chatReportsUnavailable}
         onClose={() => {
+          reportDialogSourceRef.current = null;
           setReportDialogOpen(false);
           setReportInitialTarget(null);
         }}

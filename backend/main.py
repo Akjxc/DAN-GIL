@@ -3,9 +3,11 @@ import os
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
-from backend.agent import AgentUnavailable, ChatRequest, ChatResponse, run_chat
-from backend.tools import FindRouteArgs, call_routing
+from backend.agent import AgentUnavailable, ChatRequest, ChatResponse, enrich_briefing, run_chat
+from backend.briefing import MAX_TOKEN, Briefing, BriefingRequest, default_briefing, verified_choices
+from backend.tools import FindRouteArgs, RouteResult, call_routing
 from backend.graph import load_graph
 from backend.reports import UNVERIFIED, Report, ReportRequest, RateLimited, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import known_edge_ids
@@ -68,6 +70,7 @@ def routes(request: FindRouteArgs):
     if result["status"] == "invalid_request":
         raise HTTPException(status_code=400, detail="출발지, 도착지 또는 제외 구간 ID가 올바르지 않습니다.")
     if result["status"] == "ok":
+        result["briefing"] = default_briefing(RouteResult.model_validate(result), graph).model_dump()
         path = [node["id"] for node in result["nodes"]]
         result["nodes"] = [dict(graph.nodes[node_id]) for node_id in path]
         if request.metric == "distance":
@@ -79,6 +82,28 @@ def routes(request: FindRouteArgs):
         result["cost"] = result["total_cost"]
         result["cost_basis"] = "condition_demo_cost"
     return result
+
+
+@app.post("/api/briefing", openapi_extra={"requestBody": {
+    "required": True, "content": {"application/json": {"schema": BriefingRequest.model_json_schema()}},
+}})
+async def briefing(request: Request, response: Response) -> Briefing:
+    response.headers["Cache-Control"] = "no-store"
+    # Bound chunked requests too, and never echo signed input in validation errors.
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_TOKEN + 128:
+            raise HTTPException(413, detail={"code": "briefing_too_large"})
+        raw.extend(chunk)
+    try:
+        body = BriefingRequest.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, detail={"code": "invalid_briefing_request"}) from None
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    choices = verified_choices(body.token, key)
+    if not choices:
+        raise HTTPException(404, detail={"code": "briefing_unavailable"})
+    return await enrich_briefing(body.token, choices, key)
 
 
 @app.get("/api/health")
@@ -94,6 +119,8 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=400, detail="제외 구간 ID가 올바르지 않습니다.")
     try:
         reply = run_chat(request)
+        if reply.status == "route" and reply.route and reply.route.status == "ok":
+            reply.route.briefing = default_briefing(reply.route, load_graph())
         if reports_disabled() and UNVERIFIED not in reply.message:
             reply.message += " " + UNVERIFIED
         return reply

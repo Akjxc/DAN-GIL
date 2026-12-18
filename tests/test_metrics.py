@@ -54,6 +54,9 @@ class MetricTests(unittest.TestCase):
         for metric in ("distance", "cost"):
             result = self.direct(metric=metric)
             metrics = result["metrics"]
+            briefing = " ".join(result["briefing"]["lines"])
+            self.assertNotRegex(briefing, r"\d+m|%|분")
+            self.assertIn("120초", briefing)
             self.assertIsNone(metrics["distance_m"])
             self.assertIsNone(metrics["indoor_distance_m"])
             self.assertIsNone(metrics["indoor_ratio"])
@@ -75,6 +78,15 @@ class MetricTests(unittest.TestCase):
         metrics = self.direct()["metrics"]
         self.assertEqual(metrics["stair_sections"], 2)
         self.assertIsNone(metrics["stairs_count"])
+        self.assertNotRegex(" ".join(self.direct()["briefing"]["lines"]), r"\d+단")
+
+    def test_briefing_uses_recorded_measurements(self):
+        lines = self.direct()["briefing"]["lines"]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "계단 구간 1개에 총 14단이 있어요.")
+        for fact in ("계단 구간 1개", "14단", "100m", "65%", "120초"):
+            self.assertIn(fact, " ".join(lines))
+        self.assertIn("출발지와 도착지가 같아요.", self.direct("a")["briefing"]["lines"])
 
     def test_same_endpoint_and_zero_denominator(self):
         self.assertEqual(self.direct("a")["metrics"], dict(

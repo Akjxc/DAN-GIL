@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 
+import { formatDurationLabel, formatIndoorRatioPercent } from '../briefing';
 import { allEdgeNames, allNodesById, links } from '../campusGraph';
+import {
+  CHAT_REPORT_LABELS,
+  getSelectedPendingCandidate,
+} from '../chatReportFlow';
 import { BUILDING_NAMES } from '../portals';
+import { hasDuplicateActiveReport } from '../reports';
 import {
   isReportsUnavailable,
   REPORTS_UNAVAILABLE_NOTICE,
@@ -58,6 +64,14 @@ export default function RoutePanel({
   noRouteInfo,
   routeNames,
   blocksUnavailable = false,
+  activeBlocks = [],
+  pendingReport = null,
+  onSelectPendingCandidate,
+  onPersonalDetourFromChat,
+  onOpenGlobalReportFromChat,
+  onCancelPendingReport,
+  onChatInputFocus,
+  onChatInputBlur,
 }) {
   const chatInputRef = useRef(null);
 
@@ -74,6 +88,19 @@ export default function RoutePanel({
   const stairCount = route ? route.edges.filter((e) => e.condition === 'stair').length : 0;
   const slopeCount = route ? route.edges.filter((e) => e.condition === 'slope').length : 0;
   const elevatorCount = route ? route.edges.filter((e) => e.condition === 'elevator').length : 0;
+  const briefingLines = route?.briefing?.lines || [];
+  const briefingSource = route?.briefing?.source || null;
+  const routeDistanceM = Number.isFinite(route?.metrics?.distance_m)
+    ? route.metrics.distance_m
+    : Number.isFinite(route?.distance_m)
+      ? route.distance_m
+      : null;
+  const indoorRatioLabel = formatIndoorRatioPercent(route?.metrics?.indoor_ratio);
+  const durationLabel = formatDurationLabel(route?.metrics?.duration_seconds);
+  const stairsStepCount =
+    Number.isFinite(route?.metrics?.stairs_count) && stairCount > 0
+      ? route.metrics.stairs_count
+      : null;
 
   const bypassedReasons =
     route?.bypassed_reasons?.length
@@ -84,6 +111,10 @@ export default function RoutePanel({
   const reportsUnavailable = blocksUnavailable || isReportsUnavailable(route, noRouteInfo);
   const noRouteMessage = stripDuplicateReportsNotice(noRouteInfo?.message, reportsUnavailable);
   const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
+  const selectedPendingCandidate = getSelectedPendingCandidate(pendingReport);
+  const pendingDuplicateBlock = selectedPendingCandidate
+    ? hasDuplicateActiveReport(activeBlocks, selectedPendingCandidate)
+    : null;
 
   const targetNames = {
     ...BUILDING_NAMES,
@@ -403,10 +434,31 @@ export default function RoutePanel({
                   <span>{endName}</span>
                 </p>
               </div>
+              {briefingLines.length > 0 && (
+                <ul
+                  className="briefing-lines"
+                  data-briefing-source={briefingSource || 'fallback'}
+                  aria-label="경로 핵심 안내"
+                >
+                  {briefingLines.map((line, idx) => (
+                    <li key={idx}>{line}</li>
+                  ))}
+                </ul>
+              )}
               <div className="route-stats">
-                {Number.isFinite(route.distance_m) && (
+                {routeDistanceM != null && (
                   <span>
-                    거리 <b>약 {Math.round(route.distance_m)}m</b>
+                    거리 <b>약 {Math.round(routeDistanceM)}m</b>
+                  </span>
+                )}
+                {indoorRatioLabel && (
+                  <span>
+                    실내 <b>{indoorRatioLabel}</b>
+                  </span>
+                )}
+                {durationLabel && (
+                  <span>
+                    소요 <b>{durationLabel}</b>
                   </span>
                 )}
                 {Number.isFinite(route.outdoor_distance_m) && (
@@ -415,7 +467,11 @@ export default function RoutePanel({
                   </span>
                 )}
                 <span>
-                  계단 <b>{stairCount}구간</b>
+                  계단{' '}
+                  <b>
+                    {stairCount}구간
+                    {stairsStepCount != null ? ` (${stairsStepCount}단)` : ''}
+                  </b>
                 </span>
                 {slopeCount > 0 && (
                   <span>
@@ -459,10 +515,21 @@ export default function RoutePanel({
               </button>
             </div>
           )}
-          {searched && (
+          {(searched || reportsUnavailable) && (
             <div className="chat-notices">
-              {!route && <strong>이동 가능한 경로 없음</strong>}
-              {notices}
+              {searched && !route && <strong>이동 가능한 경로 없음</strong>}
+              {searched ? (
+                notices
+              ) : (
+                <div
+                  className="reports-unavailable-notice"
+                  role="status"
+                  data-notice="reports-unavailable"
+                >
+                  <span className="notice-icon" aria-hidden="true">!</span>
+                  <span>{REPORTS_UNAVAILABLE_NOTICE}</span>
+                </div>
+              )}
             </div>
           )}
           <div className="panel-messages" aria-live="polite" aria-busy={busy}>
@@ -476,6 +543,111 @@ export default function RoutePanel({
                 <p>{m.text}</p>
               </div>
             ))}
+            {pendingReport && pendingReport.candidates.length > 0 && (
+              <section
+                className={`chat-report-card${pendingReport.promptCount > 0 ? ' is-emphasized' : ''}`}
+                aria-label="제보 대상 확인 및 처리 선택"
+                data-pending-report-id={pendingReport.id}
+              >
+                <div className="chat-report-card-header">
+                  <span className="chat-report-status-pill">제보 미등록</span>
+                  <strong>
+                    {pendingReport.candidates.length > 1
+                      ? '대상을 먼저 선택해 주세요'
+                      : '처리 방식을 선택해 주세요'}
+                  </strong>
+                </div>
+
+                {pendingReport.candidates.length > 1 ? (
+                  <div
+                    className="chat-report-candidates"
+                    role="radiogroup"
+                    aria-label="제보 대상 후보 목록"
+                  >
+                    {pendingReport.candidates.map((candidate) => {
+                      const isSelected = selectedPendingCandidate?.key === candidate.key;
+                      return (
+                        <button
+                          key={candidate.key}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          className={`chat-report-candidate-option${isSelected ? ' is-selected' : ''}`}
+                          disabled={routeBusy}
+                          onClick={() => onSelectPendingCandidate?.(candidate.key)}
+                        >
+                          <span className="candidate-radio-dot" aria-hidden="true" />
+                          <span className="candidate-option-text">
+                            <b>{candidate.label}</b>
+                            <small>
+                              {candidate.target_type === 'node' ? '시설' : '구간'} · {candidate.reason}
+                            </small>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  selectedPendingCandidate && (
+                    <div className="chat-report-selected-summary">
+                      <span className="chat-report-reason-tag">
+                        {selectedPendingCandidate.reason}
+                      </span>
+                      <div className="chat-report-selected-info">
+                        <b>{selectedPendingCandidate.label}</b>
+                        <small>
+                          {selectedPendingCandidate.target_type === 'node' ? '시설' : '구간'} ·{' '}
+                          <code>{selectedPendingCandidate.target_id}</code>
+                        </small>
+                      </div>
+                    </div>
+                  )
+                )}
+
+                {pendingDuplicateBlock && (
+                  <p className="chat-report-hint warning" role="status">
+                    이미 동일한 전역 제보가 활성 상태입니다. 현재 탭에서 개인 우회는 계속 이용할 수 있습니다.
+                  </p>
+                )}
+
+                {reportsUnavailable && (
+                  <p className="chat-report-hint" role="status">
+                    공유 제보 저장소를 사용할 수 없지만 &lsquo;{CHAT_REPORT_LABELS.personalDetour}&rsquo;는 정상 작동합니다.
+                  </p>
+                )}
+
+                <div className="chat-report-actions">
+                  <button
+                    type="button"
+                    className="chat-report-btn personal"
+                    disabled={
+                      !selectedPendingCandidate ||
+                      !selectedPendingCandidate.personal_edge_ids.length ||
+                      routeBusy
+                    }
+                    onClick={() => onPersonalDetourFromChat?.(selectedPendingCandidate)}
+                  >
+                    {routeBusy ? '우회 경로 계산 중…' : CHAT_REPORT_LABELS.personalDetour}
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-report-btn global"
+                    disabled={!selectedPendingCandidate || routeBusy}
+                    onClick={() => onOpenGlobalReportFromChat?.(selectedPendingCandidate)}
+                  >
+                    {CHAT_REPORT_LABELS.globalReport}
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-report-btn cancel"
+                    disabled={routeBusy}
+                    onClick={() => onCancelPendingReport?.()}
+                  >
+                    {CHAT_REPORT_LABELS.cancel}
+                  </button>
+                </div>
+              </section>
+            )}
             {busy && (
               <div className="panel-message bot">
                 <span className="bot-avatar" aria-hidden="true">
@@ -499,6 +671,8 @@ export default function RoutePanel({
               placeholder="예: 치과대학 방면에서 곰상까지 계단 없이"
               value={input}
               maxLength={4000}
+              onFocus={() => onChatInputFocus?.()}
+              onBlur={() => onChatInputBlur?.()}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

@@ -49,6 +49,7 @@ export default function ReportDialog({
   edgesById = {},
   route = null,
   activeBlocks = [],
+  blocksUnavailable = false,
   onClose,
   onSubmitReport,
 }) {
@@ -145,10 +146,19 @@ export default function ReportDialog({
       setTargetId('');
       return;
     }
-    if (!allOptions.flat.some((opt) => opt.id === targetId)) {
-      setTargetId(allOptions.flat[0].id);
+    if (targetId && allOptions.flat.some((opt) => opt.id === targetId)) {
+      return;
     }
-  }, [open, allOptions, targetId]);
+    if (
+      !targetId &&
+      initialTarget?.target_id &&
+      allOptions.flat.some((opt) => opt.id === initialTarget.target_id)
+    ) {
+      setTargetId(initialTarget.target_id);
+      return;
+    }
+    setTargetId(allOptions.flat[0].id);
+  }, [open, allOptions, targetId, initialTarget]);
 
   // Keyboard accessibility: Escape to close & Tab focus trap
   useEffect(() => {
@@ -374,6 +384,13 @@ export default function ReportDialog({
               ))}
             </div>
           </fieldset>
+
+          {blocksUnavailable && (
+            <div className="report-duplicate-warning" role="status">
+              현재 공유 제보 저장소에 연결할 수 없어 전역 등록이 실패할 수 있습니다. 현재 탭에서만 우회하려면
+              &lsquo;나만 우회하기&rsquo; 또는 지도 구간 제외를 이용해 주세요.
+            </div>
+          )}
 
           {duplicateBlock && (
             <div className="report-duplicate-warning" role="status">

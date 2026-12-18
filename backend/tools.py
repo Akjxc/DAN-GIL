@@ -12,6 +12,7 @@ from typing import Annotated, Callable, Literal
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
+from backend.briefing import Briefing
 from backend.metrics import EdgeMeasurements, RouteMetrics, route_metrics
 from backend.reports import UNVERIFIED, ReportRequest, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import Restriction, active_restrictions, affected_reasons, blocked_view, schedule_status, seoul_time
@@ -76,6 +77,7 @@ class RouteEdge(EdgeMeasurements, StrictModel):
 
 
 class RouteResult(StrictModel):
+    briefing: Briefing | None = None
     metrics: RouteMetrics | None = None
     reports_available: bool = False
     status: Literal["ok", "no_route", "invalid_request"]

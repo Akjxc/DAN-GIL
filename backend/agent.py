@@ -1,5 +1,7 @@
 """Bounded Gemini function-calling loop, independent of NetworkX internals."""
 
+import asyncio
+import json
 import os
 from typing import Literal
 
@@ -8,6 +10,7 @@ from google import genai
 from google.genai import errors, types
 from pydantic import Field, ValidationError
 
+from backend.briefing import Briefing, reserve_call
 from backend.restrictions import Restriction
 from backend.tools import (
     TOOL_DECLARATIONS, DepartureAt, ProposeReportArgs, ReportCandidate, RouteResult,
@@ -201,6 +204,43 @@ class RouteAgent:
                 )))
             contents.append(types.Content(role="user", parts=results))
         return error_reply("step_limit")
+
+
+BRIEFING_TIMEOUT = 3
+
+
+async def enrich_briefing(token, choices, key):
+    fallback = Briefing(token=token, lines=[pair[0] for pair in choices])
+    model = os.getenv("GEMINI_MODEL", "").strip()
+    if not model or not reserve_call(token):
+        return fallback
+    try:
+        async with asyncio.timeout(BRIEFING_TIMEOUT):
+            options = types.HttpOptions(timeout=BRIEFING_TIMEOUT * 1000,
+                                        retry_options=types.HttpRetryOptions(attempts=1))
+            async with genai.Client(api_key=key, http_options=options).aio as client:
+                reply = await client.models.generate_content(
+                    model=model,
+                    contents=json.dumps(choices, ensure_ascii=False),
+                    config=types.GenerateContentConfig(
+                        system_instruction=(
+                            "보행 안내로 자연스럽게 이어지도록 각 문장 쌍에서 하나씩 골라 "
+                            "원문과 순서를 유지한 JSON 문자열 배열만 반환하세요."
+                        ),
+                        response_mime_type="application/json",
+                        response_schema=list[str],
+                        max_output_tokens=384,
+                        candidate_count=1,
+                    ),
+                )
+                lines = json.loads(reply.text)
+        if (isinstance(lines, list) and len(lines) == len(choices)
+                and all(line in pair for line, pair in zip(lines, choices))):
+            return Briefing(token=token, source="gemini", lines=lines)
+    except Exception:
+        # Optional provider/SDK or decoding errors must never expose the prompt or token.
+        return fallback
+    return fallback
 
 
 def generation_config() -> types.GenerateContentConfig:

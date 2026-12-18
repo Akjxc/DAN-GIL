@@ -37,3 +37,19 @@ test('sendChatMessage forwards routeEdgeIds as normalized route_edge_ids alongsi
     globalThis.fetch = originalFetch;
   }
 });
+
+test('sendChatMessage rethrows AbortError when cancelled', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const abortErr = new DOMException('Aborted', 'AbortError');
+    globalThis.fetch = async () => {
+      throw abortErr;
+    };
+    await assert.rejects(
+      () => sendChatMessage('1공 엘리베이터 고장났어', []),
+      (err) => err?.name === 'AbortError',
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -29,7 +29,8 @@ export async function sendChatMessage(
         route_edge_ids: normalizedRouteEdges,
       }),
     });
-  } catch {
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
     throw new Error("채팅 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
   }
 
