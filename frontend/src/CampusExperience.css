@@ -3829,6 +3829,16 @@ a {
   font-weight: 700;
 }
 
+.route-stat-item.is-priority {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.route-stat-item.is-priority b {
+  color: inherit;
+}
+
 .route-stat-item.is-stair-warning {
   background: #fef2f2;
   border-color: #fecaca;

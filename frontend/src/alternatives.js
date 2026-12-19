@@ -158,8 +158,8 @@ export function formatAlternativeStairBadge(candidate) {
  */
 export function formatActiveRouteStairSummary(route, activeAlternativeMeta = null) {
   if (!route) return null;
-  // Outdoor sections are expected in indoor-priority routes, even on stairs.
-  if (route.metric === 'indoor_priority' && !activeAlternativeMeta && !route.exclude_conditions?.includes('stair')) {
+  // A stair warning is relevant to stair exclusions and their fallback routes.
+  if (!activeAlternativeMeta && !route.exclude_conditions?.includes('stair')) {
     return null;
   }
   const edgeStairCount = Array.isArray(route.edges)

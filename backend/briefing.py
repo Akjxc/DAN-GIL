@@ -85,7 +85,13 @@ def sentence_choices(route, graph):
 
     metrics = route.metrics
     stairs = sum(edge.condition == "stair" for edge in route.edges)
-    if route.metric == "indoor_priority":
+    if route.metric == "distance":
+        if metrics and metrics.distance_m is not None:
+            distance = format_measurement(metrics.distance_m)
+            choices = [(f"총 {distance}m를 걷는 최단 경로예요.", f"최단 경로의 총 거리는 {distance}m예요.")]
+        else:
+            choices = [("거리 기준으로 가장 짧은 경로예요.", "이동 거리가 가장 짧은 길이에요.")]
+    elif route.metric == "indoor_priority":
         outdoor = sum(edge.kind == "outdoorPath" for edge in route.edges)
         if outdoor:
             distance = f" 약 {round(route.outdoor_distance_m)}m" if route.outdoor_distance_m is not None else ""
@@ -113,7 +119,7 @@ def sentence_choices(route, graph):
 
     details = []
     if metrics:
-        if metrics.distance_m is not None:
+        if route.metric != "distance" and metrics.distance_m is not None:
             details.append(f"총 {format_measurement(metrics.distance_m)}m")
         if metrics.indoor_ratio is not None:
             details.append(f"실내 {metrics.indoor_ratio:.2%}".replace(".00%", "%"))

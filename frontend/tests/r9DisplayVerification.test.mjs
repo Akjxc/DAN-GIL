@@ -226,6 +226,7 @@ test('R9 synthetic fixtures: measured metrics and stair-count boundaries format 
   );
 
   const zeroStepStairRoute = {
+    exclude_conditions: ['stair'],
     status: 'ok',
     edges: [{ id: 's1', condition: 'stair' }],
     metrics: { stair_sections: 1, stairs_count: 0 },
@@ -240,6 +241,7 @@ test('R9 synthetic fixtures: measured metrics and stair-count boundaries format 
   );
 
   const missingMetricsStairRoute = {
+    exclude_conditions: ['stair'],
     status: 'ok',
     edges: [{ id: 's1', condition: 'stair' }, { id: 'f1', condition: 'flat' }],
   };

@@ -228,6 +228,16 @@ test('formatActiveRouteStairSummary reports actual stair sections and unknown st
   );
 });
 
+test('ordinary stairs stay in statistics without triggering a warning', () => {
+  for (const metric of ['distance', 'indoor_priority', 'cost']) {
+    for (const stairs_count of [null, 14]) {
+      const route = { metric, metrics: { stair_sections: 1, stairs_count }, exclude_conditions: [] };
+      assert.equal(formatActiveRouteStairSummary(route), null);
+    }
+  }
+  assert.equal(formatActiveRouteStairSummary({ metric: 'distance', edges: [{ condition: 'stair' }] }), null);
+});
+
 test('indoor preference keeps ordinary stairs out of warnings but preserves stair alternatives', () => {
   const indoor = { ...sampleOkRoute, metric: 'indoor_priority', exclude_conditions: [] };
   assert.equal(formatActiveRouteStairSummary(indoor), null);
