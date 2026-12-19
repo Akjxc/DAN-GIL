@@ -326,3 +326,31 @@ export function buildTargetOptionLabel(item, targetType, nodesById = {}) {
   const toName = nodesById[item.to]?.name || item.to || '';
   return fromName && toName ? `${fromName} → ${toName}` : item.id;
 }
+
+export function buildDisambiguatedTargetLabels(items, targetType, nodesById = {}) {
+  const labels = new Map();
+  if (!Array.isArray(items) || items.length === 0) return labels;
+
+  const entries = [];
+  const counts = new Map();
+  for (const item of items) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    const baseLabel = buildTargetOptionLabel(item, targetType, nodesById);
+    entries.push({ item, baseLabel });
+    counts.set(baseLabel, (counts.get(baseLabel) || 0) + 1);
+  }
+
+  for (const { item, baseLabel } of entries) {
+    if (targetType === 'edge' && counts.get(baseLabel) > 1) {
+      const fromName = String(nodesById[item.from]?.name || '').trim();
+      const toName = String(nodesById[item.to]?.name || '').trim();
+      if (fromName && toName) {
+        labels.set(item.id, `${baseLabel} (${fromName} → ${toName})`);
+        continue;
+      }
+    }
+    labels.set(item.id, baseLabel);
+  }
+
+  return labels;
+}

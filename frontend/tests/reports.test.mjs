@@ -5,6 +5,7 @@ import {
   blockAffectsRoute,
   blockKey,
   buildBuildingAnchors,
+  buildDisambiguatedTargetLabels,
   filterActiveBlocks,
   findRelevantNewBlocks,
   formatExpiryTimeKst,
@@ -323,4 +324,43 @@ test('findRelevantNewBlocks detects a brand-new report ID for the same target an
   const relevant = findRelevantNewBlocks([replacementReport], route, handled, NOW);
   assert.equal(relevant.length, 1);
   assert.equal(relevant[0].id, 'rep-2-new');
+});
+
+test('buildDisambiguatedTargetLabels disambiguates duplicate edge labels with Korean endpoints without leaking raw IDs', () => {
+  const nodes = [
+    { id: 'eng1F1', name: '제1공학관 1층 출입구', buildingId: 'engineering1', floor: 1 },
+    { id: 'eng1F4', name: '제1공학관 4층 출입구', buildingId: 'engineering1', floor: 4 },
+    { id: 'eng2F2', name: '제2공학관 2층 출입구', buildingId: 'engineering2', floor: 2 },
+    { id: 'eng2F4', name: '제2공학관 4층 출입구', buildingId: 'engineering2', floor: 4 },
+  ];
+  const nodesById = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+  const edges = [
+    { id: 'edgeDupA', name: '공학관 연결 통로', from: 'eng1F1', to: 'eng2F2' },
+    { id: 'edgeDupB', name: '공학관 연결 통로', from: 'eng1F4', to: 'eng2F4' },
+    { id: 'edgeUnique', name: '제1공학관 4층 복도', from: 'eng1F4', to: 'eng1F1' },
+    { id: 'edgeMissingA', name: '미확인 연결 통로', from: 'unknownFromA', to: 'unknownToA' },
+    { id: 'edgeMissingB', name: '미확인 연결 통로', from: 'eng1F1', to: 'unknownToB' },
+  ];
+
+  const edgeLabels = buildDisambiguatedTargetLabels(edges, 'edge', nodesById);
+  assert.equal(
+    edgeLabels.get('edgeDupA'),
+    '공학관 연결 통로 (제1공학관 1층 출입구 → 제2공학관 2층 출입구)',
+  );
+  assert.equal(
+    edgeLabels.get('edgeDupB'),
+    '공학관 연결 통로 (제1공학관 4층 출입구 → 제2공학관 4층 출입구)',
+  );
+  assert.equal(edgeLabels.get('edgeUnique'), '제1공학관 4층 복도');
+  assert.equal(edgeLabels.get('edgeMissingA'), '미확인 연결 통로');
+  assert.equal(edgeLabels.get('edgeMissingB'), '미확인 연결 통로');
+
+  for (const label of edgeLabels.values()) {
+    assert.doesNotMatch(label, /edgeDup|edgeUnique|edgeMissing|unknownFrom|unknownTo|eng1F|eng2F/);
+  }
+
+  const nodeLabels = buildDisambiguatedTargetLabels(nodes, 'node', nodesById);
+  assert.equal(nodeLabels.get('eng1F1'), '제1공학관 1층 출입구');
+  assert.equal(nodeLabels.get('eng2F4'), '제2공학관 4층 출입구');
 });

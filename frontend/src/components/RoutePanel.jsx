@@ -848,10 +848,7 @@ export default function RoutePanel({
                       </span>
                       <div className="chat-report-selected-info">
                         <b>{selectedPendingCandidate.label}</b>
-                        <small>
-                          {selectedPendingCandidate.target_type === 'node' ? '시설' : '구간'} ·{' '}
-                          <code>{selectedPendingCandidate.target_id}</code>
-                        </small>
+                        <small>{selectedPendingCandidate.target_type === 'node' ? '시설' : '구간'}</small>
                       </div>
                     </div>
                   )
