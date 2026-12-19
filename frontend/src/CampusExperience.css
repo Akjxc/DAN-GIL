@@ -2305,6 +2305,17 @@ a {
     display: none;
   }
 
+  .map-bottom-dock {
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .map-bottom-dock .portal-timeline-dock {
+    max-width: 100%;
+    touch-action: pan-x;
+  }
+
   .map-feedback {
     top: calc(max(10px, env(safe-area-inset-top)) + 60px);
     left: max(12px, env(safe-area-inset-left));
@@ -2466,8 +2477,8 @@ a {
 
   /* Bottom Sheet */
   .bottom-sheet-shell.is-mobile {
-    position: fixed;
-    max-height: calc(100dvh - max(10px, env(safe-area-inset-top)) - 62px);
+    position: absolute;
+    max-height: 100%;
     left: 0;
     right: 0;
     bottom: 0;
@@ -2484,6 +2495,28 @@ a {
     overflow: hidden;
     transition: height 0.2s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: height;
+  }
+
+  .bottom-sheet-shell.is-mobile[hidden] {
+    display: none;
+  }
+
+  .bottom-sheet-shell.is-mobile.snap-expanded {
+    z-index: 50;
+    padding-top: env(safe-area-inset-top);
+    border: 0;
+    border-radius: 0;
+  }
+
+  .bottom-sheet-shell.is-mobile .dangil-brand {
+    display: none;
+  }
+
+  .sheet-snap-btn.sheet-close-btn {
+    min-width: 32px;
+    min-height: 32px;
+    font-size: 20px;
+    line-height: 1;
   }
 
   .bottom-sheet-shell.is-mobile.is-dragging {
@@ -2565,20 +2598,6 @@ a {
     flex-direction: column;
     gap: 6px;
     touch-action: pan-x;
-  }
-
-  .bottom-sheet-top-slot .portal-timeline-dock {
-    position: static;
-    pointer-events: auto;
-    padding: 0;
-    background: transparent;
-    box-shadow: none;
-    border: 0;
-  }
-
-  .bottom-sheet-top-slot .portal-timeline-track {
-    padding: 2px 0;
-    max-width: 100%;
   }
 
   .bottom-sheet-top-slot .exclusion-action-bar {
@@ -4070,10 +4089,6 @@ a {
     gap: 4px;
   }
 
-  .bottom-sheet-top-slot .portal-chip {
-    padding: 4px 9px;
-    font-size: 11px;
-  }
 }
 
 /* Active Route Conditions Bar (Chatbot Footer & Desktop Map Toolbar) */

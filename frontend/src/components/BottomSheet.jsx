@@ -21,6 +21,7 @@ export default function BottomSheet({
   topSlot = null,
   children,
 }) {
+  const hidden = isMobile && snap === null;
   const safeSnap = normalizeSnap(snap);
   const hasTopSlot = Boolean(topSlot);
   const [dragHeightPx, setDragHeightPx] = useState(null);
@@ -29,7 +30,9 @@ export default function BottomSheet({
   const headerRef = useRef(null);
 
   useLayoutEffect(() => {
-    if (!isMobile || !headerRef.current) {
+    if (!isMobile || hidden || !headerRef.current) {
+      dragRef.current = null;
+      setDragHeightPx(null);
       setMeasuredHeaderPx(0);
       return undefined;
     }
@@ -45,7 +48,7 @@ export default function BottomSheet({
       return () => ro.disconnect();
     }
     return undefined;
-  }, [isMobile, hasTopSlot, isLandscape, viewportHeight]);
+  }, [isMobile, hidden, hasTopSlot, isLandscape, viewportHeight]);
 
   const topSlotExtraPx =
     hasTopSlot && measuredHeaderPx > 0
@@ -68,7 +71,7 @@ export default function BottomSheet({
   function handlePointerDown(event) {
     if (!isMobile) return;
     // Do not hijack clicks on the explicit snap buttons inside the header
-    if (event.target.closest('button[data-snap-btn]')) return;
+    if (event.target.closest('.bottom-sheet-snap-controls')) return;
     event.stopPropagation();
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -136,9 +139,9 @@ export default function BottomSheet({
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       onSnapChange?.(getNextSnap(safeSnap, 'down'));
-    } else if (event.key === 'Escape' && safeSnap !== 'collapsed') {
+    } else if (event.key === 'Escape') {
       event.preventDefault();
-      onSnapChange?.('collapsed');
+      onSnapChange?.(null);
     }
   }
 
@@ -157,6 +160,8 @@ export default function BottomSheet({
   return (
     <div
       className={shellClass}
+      id={isMobile ? 'mobile-route-sheet' : undefined}
+      hidden={hidden}
       role={isMobile ? 'region' : undefined}
       aria-label={isMobile ? '경로 안내 및 챗봇 하단 시트' : undefined}
       data-sheet-snap={isMobile ? safeSnap : undefined}
@@ -199,6 +204,14 @@ export default function BottomSheet({
                   {SNAP_LABELS[state]}
                 </button>
               ))}
+              <button
+                type="button"
+                className="sheet-snap-btn sheet-close-btn"
+                aria-label="경로 탐색창 닫기"
+                onClick={() => onSnapChange?.(null)}
+              >
+                ×
+              </button>
             </div>
           </div>
 

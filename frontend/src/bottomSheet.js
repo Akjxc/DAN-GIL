@@ -66,8 +66,7 @@ export function resolveSnapFromDrag({
 
 /**
  * Compute pixel height of the bottom sheet for the given snap state and viewport.
- * Leaves room for the floating top search bar (~68px) and handles landscape and
- * virtual keyboard reductions cleanly.
+ * Expanded sheets fill the visual viewport. Smaller sheets leave the map search bar visible.
  */
 export function getSheetHeightPx(
   snap,
@@ -80,6 +79,9 @@ export function getSheetHeightPx(
   } = {},
 ) {
   const safeSnap = normalizeSnap(snap);
+  if (safeSnap === 'expanded') {
+    return Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 800;
+  }
   const vh = Math.max(240, Number.isFinite(viewportHeight) ? viewportHeight : 800);
   const topClearance = 72;
   const maxAllowed = Math.max(180, vh - topClearance);
@@ -99,9 +101,6 @@ export function getSheetHeightPx(
     const withSlot = hasTopSlot ? base + 44 + extraSlotPx : base;
     return Math.min(maxAllowed, withSlot);
   }
-  if (safeSnap === 'expanded') {
-    return Math.round(Math.min(maxAllowed, vh * (isLandscape ? 0.84 : 0.82)));
-  }
   // default
   const defaultRatio = isLandscape ? 0.54 : 0.45;
   const minDefault = isLandscape ? 170 : 250;
@@ -110,7 +109,7 @@ export function getSheetHeightPx(
 
 export function clampDragHeightPx(heightPx, viewportHeight = 800, { isLandscape = false } = {}) {
   const minH = isLandscape ? 72 : 88;
-  const maxH = Math.max(minH + 40, (Number.isFinite(viewportHeight) ? viewportHeight : 800) - (isLandscape ? 56 : 68));
+  const maxH = getSheetHeightPx('expanded', viewportHeight);
   return Math.max(minH, Math.min(maxH, Math.round(heightPx)));
 }
 
