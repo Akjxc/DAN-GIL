@@ -8,7 +8,7 @@
 
 ## 세션 인수인계 가이드
 
-**2026-12-19 인계 기준 · 다음 작업은 [R6.6 공유 제보 저장소 연동](#r66-start)이다.** R9는 그래프 검증 범위로 종료했다. 실측 자료가 없어 R10은 보류했다. R11은 미착수다. 아래 내용은 인계 시점의 기록이므로 작업을 재개할 때 실제 브랜치와 체크리스트를 먼저 대조한다.
+**2026-12-20 인계 기준 · 기준 커밋은 `main`/`minjun`의 `060dc84`이며, `minjun` 작업 트리에서 챗봇 현위치 기준 쿼리(`run_926a17acd75b`)의 로컬 구현·Copilot 독립 검증 및 지적 보완(P2·P3)까지 완료됐다(미커밋).** R6.6(`405f89f`)과 후속 UX 보정(`d5d080c`·`12c8ea0`·`5d9dd0e`/PR #28) 및 팀원 PR #26·#27·#29까지 `main`에 반영됐다. 실측 자료가 없어 R10은 보류했고, 남은 메인 라운드는 R11 최종 QA와 R6.6 실환경 잔여 체크(2시간 만료·개인 제외 비공유·폴링량)다. 아래 내용은 인계 시점의 기록이므로 작업을 재개할 때 실제 브랜치와 체크리스트를 먼저 대조한다.
 
 ### 새 세션에 전달할 요청문
 
@@ -18,7 +18,7 @@
 
 ### 첫 5분에 확인할 것
 
-1. 저장소 루트에서 `git status -sb`, `git log -1 --oneline`, `git diff --name-only`, `git diff --cached --name-only`를 실행한다. 인계 기준은 [minjun의 e25b963](https://github.com/Akjxc/DAN-GIL/commit/e25b963)이다. 더 최신 커밋이 있으면 변경 내용을 읽고 이어간다.
+1. 저장소 루트에서 `git status -sb`, `git log -1 --oneline`, `git diff --name-only`, `git diff --cached --name-only`를 실행한다. 인계 기준은 [main/minjun의 060dc84](https://github.com/Akjxc/DAN-GIL/commit/060dc84)이며, 작업 트리에는 챗봇 현위치 쿼리 구현·보완 10개 파일(로컬 검증 완료, 미커밋)과 이 계획서 수정이 있다. 더 최신 커밋이 있으면 변경 내용을 읽고 이어간다.
 2. 인계 당시 이 계획서와 추적 중인 `frontend/.env`에 로컬 수정이 있고 `scripts/`는 미추적 상태였다. 환경변수 값을 열어 출력하거나 변경을 덮어쓰지 않는다. 다른 PC에서는 **이 가이드가 포함된 최신 MD 파일**을 전달받았는지 확인한다. 기준 커밋만 체크아웃하면 이 가이드는 없다.
 3. 이전 대화와 워커 세션은 자동으로 이어지지 않을 수 있다. Orca에서 같은 작업의 진행 중인 워커를 확인하고, 재사용할 수 있으면 후속 지시를 보낸다. 없으면 아래 역할표에 따라 미완료 작업만 배정한다. 같은 파일을 두 워커에게 동시에 맡기지 않는다.
 4. 사용자는 Upstash DB 생성과 Vercel 변수 등록을 완료했다고 알렸다. **재가입이나 키 전달을 요청할 필요가 없다.** 먼저 백엔드의 변수 이름과 적용 범위를 확인한다. 인계 시점에는 Redis 어댑터 구현, 실제 연결과 환경 분리 검증이 남아 있다.
@@ -115,7 +115,7 @@ PowerShell에서 `$profiles = Import-PowerShellDataFile ./scripts/dangil-workers
 
 ### 진행 기록
 
-**2026-12-19 기준** · `minjun`에서 R8 `1635504`를 기준으로 R8.5 화면 보정과 로컬 검증을 마쳤다. R9는 그래프 검증 범위로 종료했다. R10은 보류하고 R6.6 공유 저장소 연동을 재개한다. R11은 미착수다. 체크한 항목은 명시한 환경에서 확인한 범위만 의미한다.
+**2026-12-20 기준** · R1~R9와 R6.6 공유 저장소 연동(`405f89f`), 후속 UX 보정(`d5d080c`·`12c8ea0`·`5d9dd0e`/PR #28) 및 팀원 PR #26·#27·#29까지 `main`/`minjun`(`060dc84`)에 반영했다. R10은 보류, R11은 미착수이며, 현재 `minjun`에서 챗봇 현위치 기준 쿼리(`run_926a17acd75b`)의 로컬 구현·Copilot 독립 검증 및 P2·P3 보완을 마쳤다(미커밋). 체크한 항목은 명시한 환경에서 확인한 범위만 의미한다.
 
 | 라운드 | 반영 커밋 | 확인한 내용 | 남은 작업 |
 |---|---|---|---|
@@ -123,12 +123,16 @@ PowerShell에서 `$profiles = Import-PowerShellDataFile ./scripts/dangil-workers
 | R4~R4.5 | `3d23cbc` · `f1d9e2a` · `71dd4a8` | 지도 배지, 제보 API와 만료, 프리뷰 API 연결 수정 | 클라우드 공유는 R6.6 |
 | R5~R6 | `1119bcf` · `f4f496a` | 탭별 개인 제외, 지표 계산, 두 브라우저 제보 동기화, 챗봇 후보 | 공유 동기화는 로컬 SQLite에서 확인 |
 | R6.5 | `f8c4c2b` | 고정 프리뷰 지도·길찾기, 사용자 확인으로 실제 챗봇 경로와 엘리베이터 제보 후보 확인 | 실제 지도 전체 조작과 모호한 발화 검증 |
-| R6.6 로컬 검증 완료 | 미커밋 (기준 e25b963) | Vercel 변수·시스템 변수 확인, Upstash Redis 단일 EVAL 어댑터 구현, Copilot 감사(P2/P3 보완), 로컬 두 브라우저 회귀, Python 137건·Node 75건·빌드·API 통합 검사 통과 | minjun 커밋·푸시 후 실제 Upstash Lua·프리뷰 공유·2시간 만료 검증, Preview 변수 gitBranch=minjun 축소 권장 |
+| R6.6 부분 확인 | `405f89f` | Vercel 변수·시스템 변수 확인, Upstash Redis 단일 EVAL 어댑터 구현, Copilot 감사(P2/P3 보완), 로컬 두 브라우저 회귀, Python 137건·Node 75건·빌드·API 통합 검사 통과. 양쪽 minjun 프리뷰 READY 및 실제 Upstash 등록·타 브라우저 자동 우회 확인 | 2시간 만료·개인 제외 비공유·폴링량 점검, Preview 변수 gitBranch=minjun 축소 권장 |
 | R7 | `412504d` | 챗봇 확인·취소, 브리핑, 모바일 하단 시트. Python 105건·Node 52건, 빌드와 API 통합 검사 통과 | 실제 Gemini 브리핑, 휴대폰 키보드 |
 | R8 | `1635504` | 예외 경로 비교, 현위치 출발, 조사표. Python 113건·Node 66건, 빌드와 API 통합 검사 통과. 양쪽 프리뷰 동일 SHA로 READY | 실제 GPS·방향 센서, PWA 설치, 현장 실측 |
 | R8.5 | `6d1062a` | 계단 안내, 통제 재확인, 시트와 포커스, 데스크톱 요약 보정 | 360px 지도 배지와 실기기 확인은 R11 |
 | R9 종료 | `e25b963` | Python 122건·Node 75건, Vite 빌드·로컬 API 통합 검사 통과. 계단 구간의 단수는 양의 정수일 때만 표시 | 실측 반영과 현장 대조는 별도 후속 작업 |
 | R10 보류 | 미착수 | 기존 개략선 유지 | 층별 실측 좌표와 연결 검증 후 재개 검토 |
+| 후속 보정 1 (챗봇 별칭·초기화·칩) | `d5d080c` | 별칭·오타 정규화, 새 질문 조건 초기화, 적용 조건 칩. Python 144건·Node 76건·빌드·API·Copilot 리뷰 통과, 양쪽 프리뷰 READY | 모바일 기본/가로 시트 입력창 잘림(P2)·보충 충돌 문구(P3)는 R11 2.5 |
+| 후속 보정 2 (장소 이름 단일 토글) | `12c8ea0` | 필터 3버튼 제거, 탐색 전/후 독립 단일 스위치, routeOverlay 마스터 스위치, LiveMap 리스너 해제 수정. Node 76건·빌드·Copilot(SVG+모의 카카오) 결함 0건, `main` 병합 | 실제 Kakao SDK·배포 실화면 확인 |
+| 후속 보정 3 (카카오맵 단일화·통제 배지·팀원 PR) | `5d9dd0e` · `060dc84` | 캠퍼스맵 수동 전환 제거(SDK 실패 폴백·재시도 유지), 시간대별 통제 데스크톱 지도 우측상단 이동(PR #28, Copilot 결함 0건) + 팀원 PR #26·#27·#29 반영. Node 78건·빌드 통과 | 실제 Kakao SDK·배포 실화면 확인 |
+| 챗봇 현위치 쿼리 (로컬 완료) | 미커밋 (기준 `060dc84`) | 백엔드 `current_location_node_id` 검증·선등록·주입, 프론트 기존 지도 현위치 연동·보충 턴·안전 기준 유지, Copilot 독립 검증(`ctx_f7c7fbad42f6`: 6/6 시나리오+`check-api.mjs` PASS) 및 P2·P3 보완(Python 151건·Node 81건·빌드 OK) | 커밋·PR, 실제 Gemini·실기기 HTTPS GPS 확인 |
 
 ### R6.5 · 카카오맵과 프론트·백엔드 연결 검증
 
@@ -200,7 +204,7 @@ PowerShell에서 `$profiles = Import-PowerShellDataFile ./scripts/dangil-workers
 
 ### R6.6 · 공유 제보 저장소 연동
 
-**2026-12-19 · 로컬 구현·검증 완료, minjun 프리뷰 배포·실연결 검증 대기.** R9 종료 커밋 `e25b963` 기준. R6.6 보류 결정을 해제하고 Upstash Redis 한 개를 사용한다. 장기 이력 저장은 이번 범위에서 제외한다. [제보 API 계약](../../reports.md)과 로컬 SQLite 동작은 유지한다.
+**2026-12-20 · `405f89f` 반영 및 프리뷰 실연결 일부 확인(2시간 만료·개인 제외 비공유·폴링량 잔여).** R9 종료 커밋 `e25b963` 기준. R6.6 보류 결정을 해제하고 Upstash Redis 한 개를 사용한다. 장기 이력 저장은 이번 범위에서 제외한다. [제보 API 계약](../../reports.md)과 로컬 SQLite 동작은 유지한다.
 
 #### 1. 진행 상황과 분리 원칙
 
@@ -521,6 +525,25 @@ Antigravity가 로컬 Edge에서 FastAPI와 임시 SQLite를 사용해 수정 �
 - [ ] **P2 · 모바일 기본/가로 시트 조건 바 입력창 잘림 보완** (`frontend/src/components/RoutePanel.jsx:915`, `frontend/src/CampusExperience.css:4054`): `360×800` `default` 시트(y691–788 vs 바 y793.1·입력창 y854.3)와 `740×360` 가로 `default`/`expanded` 시트에서 `.chat-active-conditions` 바가 `.panel-chat-form` 입력창을 아래로 밀어 잘리는 현상을 수정한다.
 - [ ] **P3 · 보충 답변 조건 유지 vs 최단거리+제외 충돌 문구 정리** (`backend/agent.py:40`, `backend/tools.py:51-53`): 직전 되물음에 대한 보충 답변에서 새 기준(`최단거리` 등)이 이전 제외 조건과 충돌할 때 우선순위를 되묻도록 `SYSTEM_INSTRUCTION`을 보강한다.
 - **별칭·오매칭 정책 결정(사용자 합의)**: 실제 캠퍼스 별칭(`소웨관`, `1공/2공/3공`, `중도`, `혜당` 등)과 빈출 오타(`엘레베이터`, `승강기` 등)만 허용하고, 학교에 없거나 애매한 명칭은 챗봇이 다시 물어보게 유지한다. 실제 사용하지 않는 `학관` 별칭과 `(?<!공)` 예외 규칙은 제거했다(`hyeDang`: `혜당관`, `학생회관`, `혜당` 유지, Copilot P3 오매칭 지적 해소).
+
+### 2.6 추가 구현·반영 기록 (2026-12-19 ~ 2026-12-20)
+
+- **지도 하단 `장소 이름 표시/숨김` 단일 토글 (`12c8ea0`, `main` 병합 완료)**
+  - 필터 3버튼(`전체 보기`/`출입구`/`분기점`) 및 미사용 `filter` 상태·CSS 제거, 탐색 전(`showMapPlaces`, 기본 `false`)과 탐색 후(`showRoutePlaces`, 기본 `true`) 상태를 독립 저장.
+  - `frontend/src/routeOverlay.js`의 `showEntrances`를 확대 여부와 무관한 비종점·비활성 배지 마스터 스위치로 통일(A/B·선택 포탈·중간 점·호버 툴팁 유지), `frontend/src/components/LiveMap.jsx`의 `removeListener`에 실제 `syncLevel` 콜백 참조를 전달하도록 수정.
+  - Copilot 독립 검증(`ctx_5b63149f9cdc`): P1/P2/P3 결함 0건, Node 76/76, Vite 빌드, 헤드리스 Edge(SVG 및 모의 `window.kakao.maps` `zoomLevel=1`) 통과. 실제 Kakao SDK·배포 실화면은 미검증.
+- **캠퍼스맵 수동 전환 제거·`시간대별 통제` 배지 이동 및 팀원 PR 병합 (`5d9dd0e` / PR #28 `238f876` · `060dc84`)**
+  - 데스크톱/모바일 수동 전환 버튼을 제거하고 카카오맵을 기본으로 유지(SDK 로드 실패 시 자동 임시 지도 폴백과 `!live && hasKakaoMapKey()` 복구용 재시도 버튼만 유지, 캡션 `Kakao Maps` / `대체 캠퍼스 지도`).
+  - `RoutePanel.jsx` 양쪽 탭에서 `schedule-status-card`를 제거하고 빈 `.chat-notices` 여백 가드 추가, 데스크톱 `.map-toolbar-actions` 우측상단에 `.map-schedule-status` 배지 배치(`1120px` 이하 라벨 축약, 모바일 미표시, 경로 탐색 후 표시 현행 유지).
+  - Copilot 독립 검증(`ctx_f18d3e7df8ee`): P1/P2/P3 결함 0건, Node 76/76, Vite 빌드, 헤드리스 Edge 시나리오 A(`1366×768`·`1440×900`·`1080×768`·모바일 `360×800`)·B(SDK 실패 폴백·재시도 복구)·C(키 미설정 오프라인) 통과.
+  - 팀원 PR #26(`b7e7adc` 날짜 없는 출발 시각 선택)·PR #27(`1478b9a` 실내 이동 문구 정리)·PR #29(`f4dd721` 브랜딩·출발 시각 입력 갱신)까지 반영해 `main`/`minjun`을 `060dc84`로 동기화(`origin/minjun`은 `0fcf9c9` 상태). 병합 후 Node 78/78·Vite 빌드 통과.
+- **로컬 구현·검증 완료 · 챗봇 현위치 기준 쿼리 (`run_926a17acd75b`, 미커밋, 기준 `060dc84`)**
+  - 설계 합의: 기존 지도 `현위치` 버튼 재사용(채팅창 내 중복 토글 없음), `'여기서/내 위치/현위치'` 명시 발화 및 직전 되물음(`reply`) 보충 턴에만 적용(목적지만 입력 시 기존처럼 출발지 질문), `location.js` 안전 기준(250m 범위·120m 정확도·통제 노드 건너뛰기) 유지, 원시 위경도 미전송(`current_location_node_id`만 서버 검증·선등록·주입).
+  - 백엔드 워커(`ctx_9e89c65ef72c`, `claude-sonnet-5-5 medium`) 완료: `backend/tools.py`, `backend/agent.py`, `backend/main.py`, `tests/test_agent.py` 수정 — `resolve_current_location_place`, `ToolExecutor.register_current_location`, `ChatRequest.current_location_node_id`(원시 좌표 422 차단), `/api/chat` 400 fail-closed, 서버 신뢰 노드명·ID 프롬프트 주입(`test_agent.py` 49건, 전체 Python 150건 OK, `git diff --check` exit 0).
+  - 프론트엔드 워커(`ctx_930df4180c27`, `gemini-4-neon medium`) 완료: `frontend/src/location.js`, `frontend/src/services/chatService.js`, `frontend/src/CampusExperience.jsx`, `frontend/src/components/RoutePanel.jsx`, `frontend/tests/location.test.mjs`, `frontend/tests/chatService.test.mjs` 수정 — 의도 감지·순수 제보 제외, 실패 사유 안내, 추적 좌표 재사용/1회 조회, 보충 턴(`pendingChatLocationRef`) 유지, 로딩 문구·placeholder 갱신(Node 81/81, Vite 빌드 OK, `git diff --check` exit 0).
+  - Copilot 독립 검증(`ctx_f7c7fbad42f6`) 및 지적 보완 완료: 정적 감사, Python 150건·Node 81건·Vite 빌드·`check-api.mjs` PASS, 실시간 `/api/chat` 400(`unknown_current_location`)/422, 헤드리스 Edge 모의 GPS 6개 시나리오(추적 꺼짐 성공·추적 재사용·되물음 보충 턴·캠퍼스 밖/저정확도/권한 거부 미호출 및 `history` 제외·목적지 단독/순수 제보 무호출) 전부 통과. 지적된 P2(`CampusExperience.jsx` 오류/`catch` 시 `pendingChatLocationRef` 초기화)와 P3(`backend/tools.py` 과대 정수 좌표 `OverflowError` 방지 + `tests/test_agent.py` 회귀 테스트) 즉시 수정 후 재검증 통과(Python **151건 OK** · Node **81/81 OK** · Vite 빌드 OK · `git diff --check` exit 0).
+  - 남은 작업: `minjun` 커밋·PR(팀원 브리핑/대안 PR 머지 여부 확인 후 필요 시 `origin/main` 병합), 실제 Gemini 프롬프트 준수 및 실기기 HTTPS GPS 확인.
+- **환경·운영 메모**: GitHub CLI(`gh` v2.108.0) 설치 완료(`C:\Program Files\GitHub CLI\gh.exe`, `gh auth login` 미실행). 백엔드·오버레이 로직 워커는 `antigravity / claude-sonnet-5-5 / medium`, 프론트 UI 워커는 `antigravity / gemini-4-neon / medium`, 독립 검증은 `copilot` 사용.
 
 ### 3. 판정과 종료 조건
 - [ ] 시나리오별로 환경·기대 결과·실제 결과·근거·담당자와 통과/실패/미검증을 기록한다. 키, 토큰, 원시 위치는 증거에서 제외한다.

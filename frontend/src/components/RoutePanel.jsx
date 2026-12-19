@@ -62,6 +62,7 @@ export default function RoutePanel({
   setEditingRoute,
   messages,
   busy,
+  chatBusyLabel = '경로를 확인하고 있어요',
   chatBottomRef,
   input,
   setInput,
@@ -906,7 +907,7 @@ export default function RoutePanel({
                   D
                 </span>
                 <p className="chat-typing">
-                  경로를 확인하고 있어요<span>···</span>
+                  {chatBusyLabel}<span>···</span>
                 </p>
               </div>
             )}
@@ -949,7 +950,7 @@ export default function RoutePanel({
               ref={chatInputRef}
               id="panel-question"
               rows={2}
-              placeholder="예: 치과대학 방면에서 곰상까지 계단 없이"
+              placeholder="예: 여기서 곰상까지 계단 없이 / 치과대학 방면에서 곰상까지"
               value={input}
               maxLength={4000}
               onFocus={() => onChatInputFocus?.()}

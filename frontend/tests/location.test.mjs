@@ -8,6 +8,8 @@ import {
   buildEligibleStartNodes,
   classifyGeolocationError,
   createLocationController,
+  detectCurrentLocationChatIntent,
+  formatChatLocationFailureMessage,
   GEOLOCATION_ERROR_CODES,
   haversineDistanceM,
   mapLocationToStartNode,
@@ -362,4 +364,122 @@ test('classifyGeolocationError and haversineDistanceM handle edge cases cleanly'
   const d = haversineDistanceM(37.321, 127.127, 37.321, 127.127);
   assert.equal(d, 0);
   assert.equal(haversineDistanceM(Number.NaN, 127.127, 37.321, 127.127), Number.POSITIVE_INFINITY);
+});
+
+test('detectCurrentLocationChatIntent matches explicit current-location queries and excludes reports and non-matching text', () => {
+  const positiveCases = [
+    '여기서 곰상까지 계단 없이',
+    '여기에서 1공까지',
+    '여기 출발 도서관',
+    '여기부터 인문관까지',
+    '현위치에서 곰상까지',
+    '현 위치에서 1공까지',
+    '현재위치에서 도서관까지',
+    '현재 위치에서 곰상까지',
+    '내 위치에서 1공까지',
+    '내위치에서 곰상까지',
+    '지금 위치에서 도서관까지',
+    '지금 여기에서 곰상까지',
+    '지금 있는 곳에서 1공까지',
+    '지금있는곳에서 곰상까지',
+    '  여기서   곰상까지  ',
+    // Mixed obstacle + navigation intent should still trigger current-location lookup
+    '여기서 공사 중인데 곰상까지 어떻게 가?',
+    '내 위치 앞 엘리베이터 고장인데 도서관 가는 길 알려줘',
+    '지금 여기 통제됐는데 1공까지 우회 경로 안내해줘',
+  ];
+
+  for (const text of positiveCases) {
+    assert.equal(detectCurrentLocationChatIntent(text), true, `expected true for: ${text}`);
+  }
+
+  const negativeCases = [
+    // Destination-only and explicit-start queries
+    '곰상까지 계단 없이',
+    '정문에서 곰상까지',
+    '치과대학 방면에서 곰상까지',
+    // Pure obstacle reports without navigation intent
+    '여기서 엘리베이터 고장났어',
+    '여기에서 문이 폐쇄됐어요',
+    '내 위치 앞 공사 중이에요',
+    '지금 여기 침수됐어',
+    '여기서 통로 막혔어',
+    '현재 위치 통로 막힘',
+    '현위치 통제됐어요',
+    '여기서 못 지나요',
+    '지금 여기 문이 안 열려요',
+    '여기에서 문 잠겼어요',
+    // Boundary-guard checks against unrelated Korean compounds
+    '실내 위치에서 곰상까지',
+    '안내위치에서 1공까지',
+    '표현위치에서 도서관까지',
+    // Non-string and blank inputs
+    '',
+    '   ',
+    '\n\t ',
+    null,
+    undefined,
+    123,
+    {},
+  ];
+
+  for (const text of negativeCases) {
+    assert.equal(detectCurrentLocationChatIntent(text), false, `expected false for: ${String(text)}`);
+  }
+});
+
+test('formatChatLocationFailureMessage replaces manual-select prompt while preserving failure reasons', () => {
+  assert.equal(
+    formatChatLocationFailureMessage(''),
+    '현재 위치를 확인할 수 없습니다. 출발지를 함께 입력해 주세요.',
+  );
+  assert.equal(
+    formatChatLocationFailureMessage('   '),
+    '현재 위치를 확인할 수 없습니다. 출발지를 함께 입력해 주세요.',
+  );
+  assert.equal(
+    formatChatLocationFailureMessage(null),
+    '현재 위치를 확인할 수 없습니다. 출발지를 함께 입력해 주세요.',
+  );
+  assert.equal(
+    formatChatLocationFailureMessage(undefined),
+    '현재 위치를 확인할 수 없습니다. 출발지를 함께 입력해 주세요.',
+  );
+
+  const denied = formatChatLocationFailureMessage(
+    classifyGeolocationError({ code: GEOLOCATION_ERROR_CODES.PERMISSION_DENIED }).message,
+  );
+  assert.equal(denied, '위치 권한이 거부되었습니다. 출발지를 함께 입력해 주세요.');
+
+  const timeout = formatChatLocationFailureMessage(
+    classifyGeolocationError({ code: GEOLOCATION_ERROR_CODES.TIMEOUT }).message,
+  );
+  assert.equal(
+    timeout,
+    '위치 확인 시간이 초과되었습니다. 다시 시도하거나 출발지를 함께 입력해 주세요.',
+  );
+
+  const outOfCampus = formatChatLocationFailureMessage(
+    '현재 위치가 캠퍼스 범위 밖(약 1200m)으로 확인됩니다. 출발지를 직접 선택해 주세요.',
+  );
+  assert.equal(
+    outOfCampus,
+    '현재 위치가 캠퍼스 범위 밖(약 1200m)으로 확인됩니다. 출발지를 함께 입력해 주세요.',
+  );
+
+  const lowAcc = formatChatLocationFailureMessage(
+    '위치 정확도가 낮아(±180m) 출발지를 자동 설정하지 않았습니다. 출발지를 직접 선택해 주세요.',
+  );
+  assert.equal(
+    lowAcc,
+    '위치 정확도가 낮아(±180m) 출발지를 자동 설정하지 않았습니다. 출발지를 함께 입력해 주세요.',
+  );
+
+  const allBlocked = formatChatLocationFailureMessage(
+    '주변 출입구와 분기점이 모두 통제 또는 제외 중입니다. 출발지를 직접 선택해 주세요.',
+  );
+  assert.equal(
+    allBlocked,
+    '주변 출입구와 분기점이 모두 통제 또는 제외 중입니다. 출발지를 함께 입력해 주세요.',
+  );
 });

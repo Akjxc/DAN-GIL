@@ -7,6 +7,7 @@ tests; by default it calls the two functions in the team's routing module.
 import importlib
 import json
 import logging
+import math
 import re
 from typing import Annotated, Callable, Literal
 
@@ -354,15 +355,57 @@ def _route_result(module, graph, path, local, metric, excluded_kinds, excluded_c
     }
 
 
+def resolve_current_location_place(node_id: str, graph=None) -> Place | None:
+    """Return the canonical mapped place for a node ID, or None (fail-closed)."""
+    if not isinstance(node_id, str) or not node_id.strip():
+        return None
+    try:
+        module = importlib.import_module("backend.routing")
+    except ModuleNotFoundError as exc:
+        if exc.name == "backend.routing":
+            raise RoutingNotReady from exc
+        raise
+    if graph is None:
+        graph = module.load_graph()
+    if node_id not in graph.nodes:
+        return None
+    node = graph.nodes[node_id]
+    if not (isinstance(node.get("name"), str) and node["name"].strip()):
+        return None
+
+    def real(value, limit):
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and -limit <= value <= limit and math.isfinite(value))
+
+    if not (real(node.get("latitude"), 90) and real(node.get("longitude"), 180)):
+        return None
+    return Place.model_validate(module.place_info(graph, node_id))
+
+
 class ToolExecutor:
     """One instance per chat request; never share candidate IDs across users."""
 
-    def __init__(self, handlers: dict[str, Callable] | None = None):
+    def __init__(
+        self,
+        handlers: dict[str, Callable] | None = None,
+        *,
+        current_location_resolver: Callable[[str], Place | None] | None = None,
+    ):
         self.handlers = handlers
+        self.current_location_resolver = current_location_resolver
         self.known_node_ids: set[str] = set()
         self.excluded_edge_ids: dict[str, None] = {}
         self.required_exclusions: tuple[set[str], set[str]] = (set(), set())
         self.allow_exceptions: bool | None = None
+
+    def register_current_location(self, node_id: str) -> Place | None:
+        resolver = self.current_location_resolver or resolve_current_location_place
+        place = resolver(node_id)
+        if place is None:
+            return None
+        place = Place.model_validate(place)
+        self.known_node_ids.add(place.id)
+        return place
 
     def execute(self, name: str, arguments: dict) -> dict:
         if name not in ARGUMENT_MODELS:

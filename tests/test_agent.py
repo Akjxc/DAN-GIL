@@ -10,13 +10,18 @@ from fastapi.testclient import TestClient
 import httpx
 from google.genai import types
 from google.genai import errors
+from pydantic import ValidationError
 
-from backend.agent import SYSTEM_INSTRUCTION, AgentUnavailable, ChatRequest, RouteAgent, run_chat
+from backend.agent import (
+    SYSTEM_INSTRUCTION, AgentUnavailable, ChatRequest, RouteAgent, error_reply, generation_config, run_chat,
+)
 from backend.graph import load_graph
 from backend.main import app, routes
 from backend.restrictions import known_edge_ids
 from backend.routing import canonicalize_place_text, search_places
-from backend.tools import FindRouteArgs, ProposeReportArgs, ToolExecutor, report_candidates
+from backend.tools import (
+    FindRouteArgs, ProposeReportArgs, ToolExecutor, report_candidates, resolve_current_location_place,
+)
 
 
 PLACES = [{"id": "start", "name": "출발지"}, {"id": "end", "name": "목적지"}]
@@ -306,6 +311,103 @@ class AgentTests(unittest.TestCase):
         ]), executor)
         self.assertEqual([c.role for c in captured[0]["contents"]], ["user", "model", "user"])
         self.assertIsNone(reply.route)
+
+
+class CurrentLocationTests(unittest.TestCase):
+    def setUp(self):
+        self.graph = load_graph()
+
+    def agent_for(self, responses, route):
+        captured = []
+        replies = iter(responses)
+
+        def generate(**kwargs):
+            captured.append(copy.deepcopy(kwargs))
+            return next(replies)
+
+        client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+        handler = Mock(return_value=route)
+        search = Mock(return_value={"matches": PLACES})
+        executor = ToolExecutor({"search_places": search, "find_route": handler})
+        return RouteAgent(client, "test-model"), executor, captured, handler, search
+
+    @staticmethod
+    def route_from(start_id):
+        return {
+            "status": "ok",
+            "nodes": [{"id": start_id, "name": "시작"}, {"id": "end", "name": "목적지"}],
+            "edges": [{"id": "edge1", "from": start_id, "to": "end", "kind": "outdoorPath", "condition": "flat"}],
+        }
+
+    def test_valid_location_preregisters_and_names_start(self):
+        args = {"start_node_id": "dentalJc", "end_node_id": "end"}
+        agent, executor, captured, handler, search = self.agent_for(
+            [calls_response(("search_places", {"query": "목적지"})), calls_response(("find_route", args)),
+             text_response("완료")],
+            self.route_from("dentalJc"),
+        )
+        reply = agent.chat(ChatRequest(message="여기서 목적지까지", current_location_node_id="dentalJc"), executor)
+        self.assertIn("dentalJc", executor.known_node_ids)
+        search.assert_called_once_with(query="목적지")
+        handler.assert_called_once()
+        instruction = captured[0]["config"].system_instruction
+        self.assertIn("name='치과대학 분기점'", instruction)
+        self.assertIn("start_node_id='dentalJc'", instruction)
+        self.assertEqual(reply.status, "route")
+        self.assertEqual(reply.message, "현재 위치와 가장 가까운 치과대학 분기점에서 출발하는 경로를 찾았어요. 아래 안내를 확인하세요.")
+
+    def test_explicit_different_start_keeps_plain_message(self):
+        args = {"start_node_id": "start", "end_node_id": "end"}
+        agent, executor, _, _, _ = self.agent_for(
+            [calls_response(("search_places", {"query": "x"})), calls_response(("find_route", args)),
+             text_response("완료")],
+            self.route_from("start"),
+        )
+        reply = agent.chat(ChatRequest(message="출발에서 목적지", current_location_node_id="dentalJc"), executor)
+        self.assertEqual(reply.status, "route")
+        self.assertEqual(reply.message, "경로를 찾았어요. 아래 안내를 확인하세요.")
+
+    def test_absent_location_keeps_base_instruction(self):
+        agent, executor, captured, _, _ = self.agent_for([text_response("안녕")], ROUTE)
+        agent.chat(ChatRequest(message="안녕"), executor)
+        self.assertEqual(captured[0]["config"].system_instruction, SYSTEM_INSTRUCTION)
+        self.assertEqual(executor.known_node_ids, set())
+
+    def test_raw_coordinates_rejected(self):
+        with self.assertRaises(ValidationError):
+            ChatRequest(message="여기서", latitude=37.3, longitude=127.1)
+        client = TestClient(app)
+        reply = client.post("/api/chat", json={"message": "여기서", "latitude": 37.3, "longitude": 127.1})
+        self.assertEqual(reply.status_code, 422)
+
+    def test_unknown_and_unmapped_nodes_fail_closed(self):
+        client = TestClient(app)
+        for node_id in ["no-such-node", "engineering1Elevator", "engineering1F1Hall"]:
+            with self.subTest(node_id=node_id):
+                self.assertIsNone(resolve_current_location_place(node_id, self.graph))
+                agent, executor, captured, _, _ = self.agent_for([text_response("호출되면 안 됨")], ROUTE)
+                reply = agent.chat(ChatRequest(message="여기서", current_location_node_id=node_id), executor)
+                self.assertEqual(reply, error_reply("invalid_current_location"))
+                self.assertEqual(captured, [])
+                self.assertEqual(executor.known_node_ids, set())
+                response = client.post("/api/chat", json={"message": "여기서", "current_location_node_id": node_id})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["detail"]["code"], "unknown_current_location")
+
+    def test_instruction_scope_rules(self):
+        place = resolve_current_location_place("dentalJc", self.graph)
+        self.assertEqual(place.name, "치과대학 분기점")
+        instruction = generation_config(place).system_instruction
+        self.assertTrue(instruction.startswith(SYSTEM_INSTRUCTION))
+        for expected in ["명시적으로 요청", "마무리하는", "곰상까지 계단 없이", "출발지를 질문", "정문에서 곰상까지",
+                         "명시한 출발지를 우선", "propose_report"]:
+            self.assertIn(expected, instruction)
+        self.assertEqual(generation_config().system_instruction, SYSTEM_INSTRUCTION)
+
+    def test_oversized_int_coordinate_returns_none_instead_of_overflow(self):
+        graph = self.graph.copy()
+        graph.add_node("hugeCoord", name="과대 좌표", latitude=10**400, longitude=127.127)
+        self.assertIsNone(resolve_current_location_place("hugeCoord", graph))
 
 
 class ReportIntentTests(unittest.TestCase):

@@ -16,6 +16,34 @@ export const GEOLOCATION_ERROR_CODES = Object.freeze({
   TIMEOUT: 3,
 });
 
+const OBSTACLE_REPORT_TERMS_PATTERN =
+  /(?:고장|폐쇄|공사|침수|막혔|막힘|통제됐|못\s*지나|안\s*열|잠겼)/;
+const NAVIGATION_INTENT_TERMS_PATTERN = /(?:가|길|경로|어떻게|까지|출발|이동|안내)/;
+const CURRENT_LOCATION_CHAT_PATTERN =
+  /(?<![가-힣A-Za-z0-9])(?:여기서|여기에서|여기\s*출발|여기부터|현\s*위치|현재\s*위치|내\s*위치|지금\s*위치|지금\s*여기|지금\s*있는\s*곳)/;
+
+export function detectCurrentLocationChatIntent(text) {
+  if (typeof text !== 'string') return false;
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return false;
+  if (
+    OBSTACLE_REPORT_TERMS_PATTERN.test(normalized) &&
+    !NAVIGATION_INTENT_TERMS_PATTERN.test(normalized)
+  ) {
+    return false;
+  }
+  return CURRENT_LOCATION_CHAT_PATTERN.test(normalized);
+}
+
+export function formatChatLocationFailureMessage(message) {
+  if (typeof message !== 'string' || !message.trim()) {
+    return '현재 위치를 확인할 수 없습니다. 출발지를 함께 입력해 주세요.';
+  }
+  return message
+    .trim()
+    .replaceAll('출발지를 직접 선택해 주세요.', '출발지를 함께 입력해 주세요.');
+}
+
 export function isValidCoordinatePair(latitude, longitude) {
   return (
     typeof latitude === 'number' &&

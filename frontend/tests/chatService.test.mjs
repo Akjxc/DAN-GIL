@@ -53,3 +53,42 @@ test('sendChatMessage rethrows AbortError when cancelled', async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test('sendChatMessage includes current_location_node_id only when non-empty and never sends raw coordinates', async () => {
+  const originalFetch = globalThis.fetch;
+  const captured = [];
+
+  try {
+    globalThis.fetch = async (url, options) => {
+      captured.push({ url, options, body: JSON.parse(options.body) });
+      return new Response(JSON.stringify({ status: 'reply', message: '확인했습니다.' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    await sendChatMessage('여기서 곰상까지 계단 없이', [], {
+      currentLocationNodeId: '  mainGateJc  ',
+    });
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].body.current_location_node_id, 'mainGateJc');
+    assert.equal(Object.hasOwn(captured[0].body, 'latitude'), false);
+    assert.equal(Object.hasOwn(captured[0].body, 'longitude'), false);
+
+    await sendChatMessage('곰상까지 계단 없이', []);
+    assert.equal(captured.length, 2);
+    assert.equal(Object.hasOwn(captured[1].body, 'current_location_node_id'), false);
+    assert.equal(Object.hasOwn(captured[1].body, 'latitude'), false);
+    assert.equal(Object.hasOwn(captured[1].body, 'longitude'), false);
+
+    await sendChatMessage('정문에서 곰상까지', [], {
+      currentLocationNodeId: '   ',
+    });
+    assert.equal(captured.length, 3);
+    assert.equal(Object.hasOwn(captured[2].body, 'current_location_node_id'), false);
+    assert.equal(Object.hasOwn(captured[2].body, 'latitude'), false);
+    assert.equal(Object.hasOwn(captured[2].body, 'longitude'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
