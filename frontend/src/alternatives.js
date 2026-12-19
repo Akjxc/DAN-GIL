@@ -130,6 +130,11 @@ export function buildStrictConditionsFromAlternativeRequest(
   };
 }
 
+export function measuredStairCount(metrics) {
+  const count = metrics?.stairs_count;
+  return Number.isInteger(count) && count > 0 ? count : null;
+}
+
 /**
  * Format stair inclusion label for an alternative candidate without inventing missing counts.
  */
@@ -137,8 +142,9 @@ export function formatAlternativeStairBadge(candidate) {
   if (!candidate) return '';
   if (!candidate.includes_stairs) return '계단 없음';
   const metrics = candidate.route?.metrics;
-  if (Number.isFinite(metrics?.stairs_count) && metrics.stairs_count > 0) {
-    return `계단 포함 · ${metrics.stairs_count}단`;
+  const steps = measuredStairCount(metrics);
+  if (steps != null) {
+    return `계단 포함 · ${steps}단`;
   }
   if (Number.isFinite(metrics?.stair_sections) && metrics.stair_sections > 0) {
     return `계단 포함 · ${metrics.stair_sections}개 구간`;
@@ -158,10 +164,7 @@ export function formatActiveRouteStairSummary(route, activeAlternativeMeta = nul
   const stairSections = Number.isFinite(route?.metrics?.stair_sections)
     ? route.metrics.stair_sections
     : edgeStairCount;
-  const stairsCount =
-    Number.isFinite(route?.metrics?.stairs_count) && route.metrics.stairs_count > 0
-      ? route.metrics.stairs_count
-      : null;
+  const stairsCount = measuredStairCount(route.metrics);
 
   if (stairSections > 0) {
     const stepText = stairsCount != null ? `${stairsCount}단` : '단수 미확인';

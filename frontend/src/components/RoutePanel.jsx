@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 
 import {
   formatActiveRouteStairSummary,
+  measuredStairCount,
   formatAlternativeStairBadge,
   hasAlternativeRequest,
 } from '../alternatives';
@@ -125,10 +126,7 @@ export default function RoutePanel({
       : null;
   const indoorRatioLabel = formatIndoorRatioPercent(route?.metrics?.indoor_ratio);
   const durationLabel = formatDurationLabel(route?.metrics?.duration_seconds);
-  const stairsStepCount =
-    Number.isFinite(route?.metrics?.stairs_count) && stairCount > 0
-      ? route.metrics.stairs_count
-      : null;
+  const stairsStepCount = measuredStairCount(route?.metrics);
 
   const bypassedReasons =
     route?.bypassed_reasons?.length

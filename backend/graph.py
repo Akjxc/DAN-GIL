@@ -25,19 +25,75 @@ def validate_schedule(edge):
         raise ValueError(f"Ambiguous equal operating hours on {edge['id']}")
 
 
-def load_graph():
+def _identifier(record, field="id"):
+    value = record.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Invalid {field} on {record.get('id')!r}")
+    return value
+
+
+def _coordinates(point, owner, *, optional=False):
+    if not isinstance(point, dict):
+        raise ValueError(f"Invalid coordinate point on {owner}")
+    if point.get("floor") is not None and type(point["floor"]) is not int:
+        raise ValueError(f"Invalid floor on {owner}")
+    if optional and "latitude" not in point and "longitude" not in point:
+        return None
+    for field, limit in (("latitude", 90), ("longitude", 180)):
+        value = point.get(field)
+        if type(value) not in (int, float) or not -limit <= value <= limit:
+            raise ValueError(f"Invalid {field} on {owner}")
+    return point["latitude"], point["longitude"]
+
+
+def edge_geometry(graph, start, end):
+    """Read optional latitude/longitude points in traversal order without mutating the edge."""
+    edge = graph.edges[start, end]
+    points = edge.get("geometry", [])
+    return points[:] if start == edge["from"] else points[::-1]
+
+
+def _validate_geometry(graph, edge, landings):
+    """Geometry is ordered from -> to. A shared lift's landing belongs to the adjacent floor."""
+    if "geometry" not in edge:
+        return
+    points = edge["geometry"]
+    owner = edge["id"]
+    if not isinstance(points, list) or len(points) < 2:
+        raise ValueError(f"Invalid geometry on {owner}")
+    coords = [_coordinates(point, owner) for point in points]
+    start, end = edge["from"], edge["to"]
+    for node_id, other, index in ((start, end, 0), (end, start, -1)):
+        node = graph.nodes[node_id]
+        floor = node.get("floor")
+        if node.get("kind") == "elevator" and floor is None:
+            floor = graph.nodes[other].get("floor")
+            if floor is None:
+                raise ValueError(f"Missing landing floor on {owner}")
+            expected = landings.setdefault((node_id, floor), coords[index])
+        else:
+            expected = (node["latitude"], node["longitude"]) if "latitude" in node else None
+        point_floor = points[index].get("floor")
+        if floor is not None and point_floor is not None and point_floor != floor:
+            raise ValueError(f"Geometry floor mismatch on {owner} at {node_id}")
+        if expected is not None and coords[index] != expected:
+            raise ValueError(f"Geometry mismatch on {owner} at {node_id}, floor {floor}")
+
+
+def load_graph(data_dir=None):
     """ 데이터 위치의 json을 읽어 모두 그래프에 등록하고, 이를 반환하는 함수.
     
     from backend.graph import load_graph
     graph = load_graph()
     """
     # data 폴더 위치 지정
-    DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+    if data_dir is None:
+        data_dir = Path(__file__).resolve().parent.parent / "data"
 
     # 모든 json 파일의 내용 담음
     documents = []
 
-    for file_path in sorted(DEFAULT_DATA_DIR.glob("*.json")):
+    for file_path in sorted(Path(data_dir).glob("*.json")):
         with file_path.open(encoding="utf-8-sig") as file:
             documents.append(json.load(file))
 
@@ -48,11 +104,28 @@ def load_graph():
     # document.get("nodes", []): nodes를 가져오되, 키가 없으면 빈 목록을 사용합니다. 
     # 현재 내용이 {}인 파일도 처리할 수 있습니다.
     for document in documents:
-        for node in document.get("nodes", []): 
-            graph.add_node(node["id"], **node)
+        for node in document.get("nodes", []):
+            node_id = _identifier(node)
+            if node_id in graph:
+                raise ValueError(f"Duplicate node ID: {node_id}")
+            _coordinates(node, node_id, optional=True)
+            graph.add_node(node_id, **node)
 
+    edge_ids = set()
+    landings = {}
     for document in documents:
         for edge in document.get("edges", []):
+            edge_id = _identifier(edge)
+            if edge_id in edge_ids:
+                raise ValueError(f"Duplicate edge ID: {edge_id}")
+            edge_ids.add(edge_id)
+            for field in ("from", "to"):
+                endpoint = _identifier(edge, field)
+                if endpoint not in graph:
+                    raise ValueError(f"Missing endpoint {endpoint} on {edge_id}")
+            if graph.has_edge(edge["from"], edge["to"]):
+                raise ValueError(f"Duplicate undirected connection on {edge_id}")
+            _validate_geometry(graph, edge, landings)
             validate_schedule(edge)
             try:
                 EdgeMeasurements.model_validate(edge)
