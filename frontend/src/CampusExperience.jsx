@@ -1647,6 +1647,7 @@ export default function CampusExperience() {
                 <small>
                   {searched && route
                     ? formatActiveRouteStairSummary(route, activeAlternativeMeta) ||
+                      (route.metric === 'indoor_priority' && appliedConditions.summaryLabel) ||
                       activeModeObj?.name ||
                       '길찾기'
                     : `${activeModeObj?.name || '길찾기'} · 눌러서 검색`}
