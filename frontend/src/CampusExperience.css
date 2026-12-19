@@ -1711,29 +1711,6 @@ a {
   transform: translateX(14px);
 }
 
-.filter-buttons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.filter-buttons button {
-  font-size: 11px;
-  font-weight: 600;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 6px 12px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
-}
-
-.filter-buttons .selected {
-  color: var(--primary);
-  border-color: #93c5fd;
-  background: var(--primary-soft);
-}
-
 .map-legend {
   display: flex;
   align-items: center;

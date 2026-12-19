@@ -323,7 +323,6 @@ export function buildRouteVisualModel({
   activeItem = null,
   isZoomedIn = false,
   showEntrances = true,
-  filter = 'all',
   hoveredNodeId = null,
   focusedNodeId = null,
   projectToScreen,
@@ -464,7 +463,7 @@ export function buildRouteVisualModel({
     const canTryExpandedBadges =
       Boolean(exitNode) &&
       (isZoomedIn || isActive) &&
-      (isActive || filter !== 'junction') &&
+      (isActive || showEntrances) &&
       spanPx >= 86;
 
     const portalPlaced = [];
@@ -568,7 +567,7 @@ export function buildRouteVisualModel({
       const anchorIsEndpoint = anchorNode.id === startId || anchorNode.id === endId;
       const floorSpan = formatPortalFloorSpan(portal);
       const shouldShowCombined =
-        !anchorIsEndpoint && (isActive || filter !== 'junction' || isZoomedIn);
+        !anchorIsEndpoint && (isActive || showEntrances);
 
       if (shouldShowCombined) {
         const combinedKind =
@@ -609,7 +608,7 @@ export function buildRouteVisualModel({
           ['top', 'right', 'bottom', 'left'],
         );
         if (combinedBadge) portalPlaced.push(combinedBadge);
-      } else if (anchorIsEndpoint && viaLabel && (portal.via === 'elevator' || isFloorChange)) {
+      } else if (anchorIsEndpoint && (isActive || showEntrances) && viaLabel && (portal.via === 'elevator' || isFloorChange)) {
         const floorBadge = tryPlaceBadge(
           {
             id: `portal-via-endpoint-${portal.key}`,
@@ -649,30 +648,24 @@ export function buildRouteVisualModel({
     let showLabel = false;
     if (isHoveredOrFocused) {
       showLabel = true;
-    } else if (isJunction) {
-      const allowedByFilter = filter === 'all' || filter === 'junction';
-      const zoomReveal = isZoomedIn && allowedByFilter;
-      const explicitFilterReveal = filter === 'junction' || (showEntrances && allowedByFilter);
-      if (zoomReveal || explicitFilterReveal) {
-        const placed = tryPlaceBadge(
-          {
-            id: `junction-label-${node.id}`,
-            kind: 'junction',
-            label: nameOf(node),
-            coordNode: node,
-            nodeId: node.id,
-            gap: 10,
-            priority: 40,
-          },
-          ['top', 'right', 'bottom', 'left'],
-        );
-        if (placed) {
-          showLabel = true;
-          badges.push(placed);
-        }
+    } else if (isJunction && showEntrances) {
+      const placed = tryPlaceBadge(
+        {
+          id: `junction-label-${node.id}`,
+          kind: 'junction',
+          label: nameOf(node),
+          coordNode: node,
+          nodeId: node.id,
+          gap: 10,
+          priority: 40,
+        },
+        ['top', 'right', 'bottom', 'left'],
+      );
+      if (placed) {
+        showLabel = true;
+        badges.push(placed);
       }
     }
-
     junctions.push({
       id: node.id,
       name: nameOf(node),

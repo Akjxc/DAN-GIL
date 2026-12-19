@@ -206,14 +206,19 @@ export default function CampusExperience() {
   const mapScrollRef = useRef(null);
   const [mapViewportSize, setMapViewportSize] = useState({ width: 960, height: 640 });
   const pendingScrollAnchorRef = useRef(null);
-  const [showEntrances, setShowEntrances] = useState(
+  const [showMapPlaces, setShowMapPlaces] = useState(
     () => localStorage.getItem('safepath-show-entrances') === 'true',
   );
+  const [showRoutePlaces, setShowRoutePlaces] = useState(
+    () => localStorage.getItem('safepath-show-route-places') !== 'false',
+  );
   useEffect(() => {
-    localStorage.setItem('safepath-show-entrances', String(showEntrances));
-  }, [showEntrances]);
-
-  const [filter, setFilter] = useState('all');
+    localStorage.setItem('safepath-show-entrances', String(showMapPlaces));
+  }, [showMapPlaces]);
+  useEffect(() => {
+    localStorage.setItem('safepath-show-route-places', String(showRoutePlaces));
+  }, [showRoutePlaces]);
+  const showPlaces = route ? showRoutePlaces : showMapPlaces;
   const [zoom, setZoom] = useState(1);
   const [live, setLive] = useState(hasKakaoMapKey());
   const [mapError, setMapError] = useState('');
@@ -279,15 +284,11 @@ export default function CampusExperience() {
   );
   const selectedPlace = routeNames[selected];
   const selectablePlace = routePlaces.some((n) => n.id === selected);
-  const visible = (route ? route.nodes : places)
-    .filter((n) => Number.isFinite(n.latitude) && Number.isFinite(n.longitude))
-    .filter(
-      (n) =>
-        [start, end].includes(n.id) ||
-        (showEntrances &&
-          (filter === 'all' ||
-            (filter === 'entrance' ? n.kind === 'entrance' : n.kind === 'outdoorPath'))),
-    );
+  const visible = route
+    ? []
+    : places
+        .filter((n) => Number.isFinite(n.latitude) && Number.isFinite(n.longitude))
+        .filter((n) => [start, end].includes(n.id) || showMapPlaces);
 
   const invalidatePendingChatReport = useCallback(() => {
     reportContextRevisionRef.current += 1;
@@ -721,8 +722,7 @@ export default function CampusExperience() {
           endId: end,
           activeItem: activeTimelineItem,
           isZoomedIn: zoom >= 1.5,
-          showEntrances,
-          filter,
+          showEntrances: showPlaces,
           hoveredNodeId,
           focusedNodeId,
           projectToScreen: projectSvgToScreen,
@@ -1874,7 +1874,8 @@ export default function CampusExperience() {
                 userLocation={userLocation}
                 locationTracking={locationTracking}
                 locationNonce={locationNonce}
-                {...{ route, start, end, showEntrances, filter }}
+                showEntrances={showPlaces}
+                {...{ route, start, end }}
                 onPick={(id) => {
                   setSelectedBlockMarkerKey(null);
                   setSelected(id);
@@ -2451,7 +2452,7 @@ export default function CampusExperience() {
                           transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
                         >
                           <title>{n.name}</title>
-                          {showEntrances && !active && (
+                          {showPlaces && !active && (
                             <text className="route-place-label" y="-14" textAnchor="middle">
                               {n.name}
                             </text>
@@ -2818,35 +2819,21 @@ export default function CampusExperience() {
               type="button"
               className="entrance-toggle"
               role="switch"
-              aria-checked={showEntrances}
+              aria-checked={showPlaces}
               onClick={() => {
-                setShowEntrances((v) => !v);
+                if (route) {
+                  setShowRoutePlaces((v) => !v);
+                } else {
+                  setShowMapPlaces((v) => !v);
+                }
                 setSelected(null);
               }}
             >
-              <span className={`toggle-track ${showEntrances ? 'on' : ''}`}>
+              <span className={`toggle-track ${showPlaces ? 'on' : ''}`}>
                 <span />
               </span>
-              <span>
-                {route ? '경로 장소' : '장소 이름'} {showEntrances ? '표시' : '숨김'}
-              </span>
+              <span>장소 이름 {showPlaces ? '표시' : '숨김'}</span>
             </button>
-            <div className="filter-buttons" role="group" aria-label="지도 장소 필터">
-              {[
-                ['all', '전체 보기'],
-                ['entrance', '출입구'],
-                ['junction', '분기점'],
-              ].map(([id, label]) => (
-                <button
-                  type="button"
-                  className={filter === id ? 'selected' : ''}
-                  key={id}
-                  onClick={() => setFilter(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
             <span className="map-legend">
               <span className="legend-item"><i className="legend-route" aria-hidden="true" /> 실외 보행</span>
               <span className="legend-item"><i className="legend-indoor" aria-hidden="true" /> 실내 개략</span>

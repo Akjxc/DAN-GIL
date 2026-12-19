@@ -92,7 +92,6 @@ export default function LiveMap({
   start,
   end,
   showEntrances,
-  filter,
   routeColor,
   exceptionColor,
   pendingExcludedIds = [],
@@ -119,8 +118,7 @@ export default function LiveMap({
 
   useEffect(() => {
     let cancelled = false;
-    let zoomListener = null;
-    let idleListener = null;
+    let syncLevel = null;
     let mapInstance = null;
     let kakaoMaps = null;
 
@@ -132,12 +130,12 @@ export default function LiveMap({
         kakaoMaps = m;
         mapInstance = instance;
         if (m.event?.addListener) {
-          const syncLevel = () => {
+          syncLevel = () => {
             const next = instance.getLevel();
             setZoomLevel((prev) => (prev === next ? prev : next));
           };
-          zoomListener = m.event.addListener(instance, 'zoom_changed', syncLevel);
-          idleListener = m.event.addListener(instance, 'idle', syncLevel);
+          m.event.addListener(instance, 'zoom_changed', syncLevel);
+          m.event.addListener(instance, 'idle', syncLevel);
         }
         setZoomLevel(instance.getLevel());
         setMap({ m, instance });
@@ -148,9 +146,9 @@ export default function LiveMap({
 
     return () => {
       cancelled = true;
-      if (kakaoMaps?.event?.removeListener && mapInstance) {
-        if (zoomListener) kakaoMaps.event.removeListener(mapInstance, 'zoom_changed', zoomListener);
-        if (idleListener) kakaoMaps.event.removeListener(mapInstance, 'idle', idleListener);
+      if (kakaoMaps?.event?.removeListener && mapInstance && syncLevel) {
+        kakaoMaps.event.removeListener(mapInstance, 'zoom_changed', syncLevel);
+        kakaoMaps.event.removeListener(mapInstance, 'idle', syncLevel);
       }
     };
   }, []);
@@ -287,13 +285,7 @@ export default function LiveMap({
     if (!route) {
       places
         .filter((n) => Number.isFinite(n.latitude) && Number.isFinite(n.longitude))
-        .filter(
-          (n) =>
-            [start, end].includes(n.id) ||
-            (showEntrances &&
-              (filter === 'all' ||
-                (filter === 'entrance' ? n.kind === 'entrance' : n.kind === 'outdoorPath'))),
-        )
+        .filter((n) => [start, end].includes(n.id) || showEntrances)
         .forEach((n) => {
           const button = document.createElement('button');
           button.type = 'button';
@@ -342,7 +334,6 @@ export default function LiveMap({
         activeItem,
         isZoomedIn: zoomLevel <= 2,
         showEntrances,
-        filter,
         projectToScreen,
         routeNames,
       });
@@ -694,7 +685,6 @@ export default function LiveMap({
     start,
     end,
     showEntrances,
-    filter,
     routeColor,
     exceptionColor,
     pendingExcludedIds,

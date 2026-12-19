@@ -122,7 +122,6 @@ test('buildRouteVisualModel prevents badge collisions on tight social 18.4m span
     endId: 'bearStatue',
     isZoomedIn: false,
     showEntrances: false,
-    filter: 'all',
     projectToScreen: projectOverview,
   });
 
@@ -154,7 +153,6 @@ test('buildRouteVisualModel prevents badge collisions on tight social 18.4m span
     activeItem: { ...eng1Portal, kind: 'portal' },
     isZoomedIn: true,
     showEntrances: false,
-    filter: 'all',
     hoveredNodeId: 'hyeDangEngineering3Jc',
     projectToScreen: projectFocused,
   });
@@ -215,55 +213,135 @@ test('unmapped portal produces building notice without inventing coordinates', (
   assert.equal(model.unmappedPortals[0].via, 'elevator');
 });
 
-test('filter and showEntrances toggle reveal or declutter detail junctions without badge collisions', () => {
+test('showEntrances is a strict master switch for non-endpoint, non-active badges', () => {
   const base = buildSampleDentalToBearRoute();
   const mapSegments = buildRouteSegments(base.nodes, base.edges);
   const route = { ...base, mapSegments };
-  const projectOverview = (node) => {
+  const scaled = (k) => (node) => {
     const p = svgPosition(node);
-    return { x: p.x * 0.72, y: p.y * 0.72 };
+    return { x: p.x * k, y: p.y * k };
   };
+  const projectOverview = scaled(0.72);
+  const projectZoomed = scaled(1.18);
+  const common = { route, startId: 'dentalJc', endId: 'bearStatue' };
+  const assertNoOverlap = (badges, label) => {
+    for (let i = 0; i < badges.length; i += 1) {
+      for (let j = i + 1; j < badges.length; j += 1) {
+        assert.equal(
+          boxesOverlap(badges[i].box, badges[j].box),
+          false,
+          `${label} badges overlap: ${badges[i].id} vs ${badges[j].id}`,
+        );
+      }
+    }
+  };
+  const nonEndpoint = (m) => m.badges.filter((b) => b.kind !== 'endpoint');
 
-  const withToggleOn = buildRouteVisualModel({
-    route,
-    startId: 'dentalJc',
-    endId: 'bearStatue',
+  // 1. ON at overview
+  const onOverview = buildRouteVisualModel({
+    ...common,
     isZoomedIn: false,
     showEntrances: true,
-    filter: 'all',
     projectToScreen: projectOverview,
   });
-  assert.ok(withToggleOn.badges.some((b) => b.id === 'junction-label-hyeDangEngineering3Jc'));
+  assert.ok(onOverview.badges.some((b) => b.id.startsWith('portal-combined-')));
+  assert.ok(onOverview.badges.some((b) => b.id === 'junction-label-hyeDangEngineering3Jc'));
+  assertNoOverlap(onOverview.badges, 'ON overview');
 
-  const junctionFilter = buildRouteVisualModel({
-    route,
-    startId: 'dentalJc',
-    endId: 'bearStatue',
-    isZoomedIn: false,
-    showEntrances: false,
-    filter: 'junction',
-    projectToScreen: projectOverview,
-  });
-  assert.ok(junctionFilter.badges.some((b) => b.kind === 'junction'));
-  assert.equal(
-    junctionFilter.badges.some((b) => b.kind === 'portal-combined-elevator'),
-    false,
-  );
-
-  const entranceFilterZoomed = buildRouteVisualModel({
-    route,
-    startId: 'dentalJc',
-    endId: 'bearStatue',
+  // 2. ON at zoomed
+  const onZoomed = buildRouteVisualModel({
+    ...common,
     isZoomedIn: true,
     showEntrances: true,
-    filter: 'entrance',
-    projectToScreen: (node) => {
-      const p = svgPosition(node);
-      return { x: p.x * 1.18, y: p.y * 1.18 };
-    },
+    projectToScreen: projectZoomed,
   });
+  assert.ok(nonEndpoint(onZoomed).length > 0);
+  assert.ok(onZoomed.badges.some((b) => b.id.startsWith('portal-')));
+  assertNoOverlap(onZoomed.badges, 'ON zoomed');
+
+  // 3 & 4. OFF at overview and zoomed: only endpoint badges, junction dots stay
+  for (const [isZoomedIn, projectToScreen] of [
+    [false, projectOverview],
+    [true, projectZoomed],
+  ]) {
+    const off = buildRouteVisualModel({
+      ...common,
+      isZoomedIn,
+      showEntrances: false,
+      projectToScreen,
+    });
+    assert.ok(off.badges.length > 0);
+    assert.deepEqual(
+      nonEndpoint(off).map((b) => b.id),
+      [],
+      `OFF (isZoomedIn=${isZoomedIn}) must only keep endpoint badges`,
+    );
+    assert.ok(off.badges.every((b) => b.kind === 'endpoint'));
+    assert.equal(off.badges.some((b) => b.kind === 'junction'), false);
+    assert.ok(off.junctions.length > 0);
+    assert.ok(off.junctions.some((j) => j.id === 'hyeDangEngineering3Jc'));
+  }
+
+  // 5. OFF + active engineering1 portal + hovered junction
+  const eng1Portal = base.portals.find((p) => p.buildingId === 'engineering1');
+  const active = buildRouteVisualModel({
+    ...common,
+    activeItem: { ...eng1Portal, kind: 'portal' },
+    isZoomedIn: true,
+    showEntrances: false,
+    hoveredNodeId: 'hyeDangEngineering3Jc',
+    projectToScreen: projectZoomed,
+  });
+  assert.equal(active.badges.filter((b) => b.kind === 'endpoint').length, 2);
+  assert.ok(active.badges.some((b) => b.id === 'portal-entry-engineering1-1'));
+  assert.ok(active.badges.some((b) => b.id === 'portal-exit-engineering1-1'));
+  assert.ok(active.badges.some((b) => b.id === 'portal-via-engineering1-1'));
+  assert.equal(active.badges.filter((b) => b.portalKey === 'social-1').length, 0);
+  assert.equal(active.badges.some((b) => b.kind === 'junction'), false);
   assert.equal(
-    entranceFilterZoomed.badges.some((b) => b.kind === 'junction'),
-    false,
+    active.junctions.find((j) => j.id === 'hyeDangEngineering3Jc').showHoverLabel,
+    true,
   );
+  assertNoOverlap(active.badges, 'active');
+
+  // 6. Endpoint floor-change badge (portal starting at startId / endId)
+  const endpointNodes = [
+    { id: 'epH1', name: 'Eng1 1F hall', buildingId: 'engineering1', floor: 1, kind: 'hall', ...c(37.3210, 127.1259) },
+    { id: 'epEl', name: 'Eng1 elevator', buildingId: 'engineering1', floor: null, kind: 'elevator' },
+    { id: 'epH4', name: 'Eng1 4F hall', buildingId: 'engineering1', floor: 4, kind: 'hall', ...c(37.3205, 127.1262) },
+    { id: 'epOut', name: 'Outdoor junction', buildingId: null, floor: null, kind: 'outdoorPath', ...c(37.3200, 127.1270) },
+  ];
+  const endpointEdges = [
+    { id: 'p1', from: 'epH1', to: 'epEl', kind: 'indoorPath', condition: 'elevator' },
+    { id: 'p2', from: 'epEl', to: 'epH4', kind: 'indoorPath', condition: 'elevator' },
+    { id: 'p3', from: 'epH4', to: 'epOut', kind: 'indoorPath', condition: 'flat' },
+  ];
+  const epPortals = buildPortals(endpointNodes, endpointEdges);
+  const epRoute = {
+    nodes: endpointNodes,
+    edges: endpointEdges,
+    portals: epPortals,
+    mapSegments: buildRouteSegments(endpointNodes, endpointEdges),
+  };
+  const epCommon = {
+    route: epRoute,
+    startId: 'epH1',
+    endId: 'epOut',
+    isZoomedIn: false,
+    projectToScreen: projectOverview,
+  };
+  const isViaEndpoint = (b) => b.id.startsWith('portal-via-endpoint-');
+  const epOff = buildRouteVisualModel({ ...epCommon, showEntrances: false });
+  assert.equal(epOff.badges.some(isViaEndpoint), false);
+  assert.ok(epOff.badges.some((b) => b.kind === 'endpoint'));
+  const epOn = buildRouteVisualModel({ ...epCommon, showEntrances: true });
+  const epViaOn = epOn.badges.find(isViaEndpoint);
+  assert.ok(epViaOn, 'showEntrances: true should reveal endpoint floor-change badge');
+  const epActive = buildRouteVisualModel({
+    ...epCommon,
+    showEntrances: false,
+    activeItem: { ...epPortals.find((p) => p.key === epViaOn.portalKey), kind: 'portal' },
+  });
+  assert.ok(epActive.badges.some(isViaEndpoint));
+  assert.ok(epActive.badges.some((b) => b.kind === 'endpoint'));
 });
