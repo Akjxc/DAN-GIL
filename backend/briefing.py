@@ -85,7 +85,15 @@ def sentence_choices(route, graph):
 
     metrics = route.metrics
     stairs = sum(edge.condition == "stair" for edge in route.edges)
-    if stairs:
+    if route.metric == "indoor_priority":
+        outdoor = sum(edge.kind == "outdoorPath" for edge in route.edges)
+        if outdoor:
+            distance = f" 약 {round(route.outdoor_distance_m)}m" if route.outdoor_distance_m is not None else ""
+            choices = [(f"실외 구간 {outdoor}개를{distance} 걸어요.",
+                        f"실외 구간 {outdoor}개를{distance} 이동해요.")]
+        else:
+            choices = [("실내로만 이동하는 경로예요.", "모든 구간이 실내에 있어요.")]
+    elif stairs:
         label = f"계단 구간 {stairs}개"
         if metrics and metrics.stairs_count is not None:
             choices = [(f"{label}에 총 {metrics.stairs_count}단이 있어요.",

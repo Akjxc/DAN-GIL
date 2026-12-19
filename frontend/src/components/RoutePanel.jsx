@@ -30,6 +30,7 @@ const edgeNames = {
 
 function modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta, summaryLabel = '') {
   if (activeAlternativeMeta?.label) return `예외 대안 · ${activeAlternativeMeta.label}`;
+  if (route?.metric === 'indoor_priority') return summaryLabel || '실내 위주';
   if (route?.exception_notice) return '대안 경로';
   if (route?.source === 'chat') {
     return summaryLabel ? `챗봇 · ${summaryLabel}` : '챗봇 경로';
@@ -120,6 +121,7 @@ export default function RoutePanel({
   const slopeCount = route ? route.edges.filter((e) => e.condition === 'slope').length : 0;
   const elevatorCount = route ? route.edges.filter((e) => e.condition === 'elevator').length : 0;
   const activeStairSummary = formatActiveRouteStairSummary(route, activeAlternativeMeta);
+  const warnStairs = Boolean(activeStairSummary && (stairCount > 0 || activeAlternativeMeta?.includes_stairs));
   const appliedConditions = describeAppliedRouteConditions(route, {
     mode,
     avoid,
@@ -147,7 +149,9 @@ export default function RoutePanel({
         : [];
   const reportsUnavailable = blocksUnavailable || isReportsUnavailable(route, noRouteInfo);
   const noRouteMessage = stripDuplicateReportsNotice(noRouteInfo?.message, reportsUnavailable);
-  const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
+  // Indoor-priority outdoor segments are summarized in the briefing, not a closure.
+  const controlNotice = route?.metric === 'indoor_priority' ? null : route?.exception_notice;
+  const hasControlNotice = Boolean(controlNotice || bypassedReasons.length);
   const showChatNotices = reportsUnavailable || (searched && (!route || hasControlNotice));
   const selectedPendingCandidate = getSelectedPendingCandidate(pendingReport);
   const pendingDuplicateBlock = selectedPendingCandidate
@@ -294,8 +298,8 @@ export default function RoutePanel({
             <span className="card-icon danger" aria-hidden="true">▲</span>
             <strong>통제 · 우회 안내</strong>
           </div>
-          {route?.exception_notice && (
-            <p className="card-body-text">{route.exception_notice}</p>
+          {controlNotice && (
+            <p className="card-body-text">{controlNotice}</p>
           )}
           {bypassedReasons.length > 0 && (
             <ul className="control-reason-list">
@@ -438,7 +442,7 @@ export default function RoutePanel({
                   <>
                     <button
                       type="button"
-                      className={`condition-chip active${stairCount > 0 || activeAlternativeMeta?.includes_stairs ? ' is-exception' : ''}`}
+                      className={`condition-chip active${warnStairs ? ' is-exception' : ''}`}
                       data-testid="active-stair-condition-chip"
                       onClick={() => setEditingRoute(true)}
                     >
@@ -459,12 +463,12 @@ export default function RoutePanel({
                   >
                     <span aria-hidden="true">✦</span>
                     <span>
-                      {activeMode?.name}
-                      {mode === 'accessible'
+                      {route?.metric === 'indoor_priority' ? appliedConditions.summaryLabel : activeMode?.name}
+                      {route?.metric !== 'indoor_priority' && (mode === 'accessible'
                         ? ' (계단 엄격 제외)'
                         : mode === 'indoor' && indoorAvoidStairs
                           ? ' (계단 제외)'
-                          : ''}
+                          : '')}
                     </span>
                   </button>
                 )}
@@ -656,7 +660,7 @@ export default function RoutePanel({
                 <span className="card-icon primary" aria-hidden="true">✦</span>
                 <strong>{start === end ? '같은 장소입니다' : '경로 브리핑'}</strong>
                 <span
-                  className={`card-badge${stairCount > 0 || activeAlternativeMeta?.includes_stairs ? ' is-warning' : ''}`}
+                  className={`card-badge${warnStairs ? ' is-warning' : ''}`}
                 >
                   {modeSummaryLabel(
                     route,
@@ -708,14 +712,14 @@ export default function RoutePanel({
                     실외 <b>약 {Math.round(route.outdoor_distance_m)}m</b>
                   </span>
                 )}
-                <span className={`route-stat-item${stairCount > 0 ? ' is-stair-warning' : ''}`}>
+                <span className={`route-stat-item${warnStairs ? ' is-stair-warning' : ''}`}>
                   계단{' '}
                   <b>
                     {stairCount}구간
                     {stairCount > 0
                       ? stairsStepCount != null
                         ? ` (${stairsStepCount}단)`
-                        : ' (단수 미확인)'
+                        : warnStairs ? ' (단수 미확인)' : ''
                       : ''}
                   </b>
                 </span>
