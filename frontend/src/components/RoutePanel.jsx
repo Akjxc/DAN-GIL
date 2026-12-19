@@ -693,12 +693,12 @@ export default function RoutePanel({
               )}
               <div className="route-stats">
                 {routeDistanceM != null && (
-                  <span className="route-stat-item">
+                  <span className={`route-stat-item${route.metric === 'distance' ? ' is-priority' : ''}`}>
                     거리 <b>약 {Math.round(routeDistanceM)}m</b>
                   </span>
                 )}
                 {indoorRatioLabel && (
-                  <span className="route-stat-item">
+                  <span className={`route-stat-item${route.metric === 'indoor_priority' ? ' is-priority' : ''}`}>
                     실내 <b>{indoorRatioLabel}</b>
                   </span>
                 )}
@@ -708,7 +708,7 @@ export default function RoutePanel({
                   </span>
                 )}
                 {Number.isFinite(route.outdoor_distance_m) && (
-                  <span className="route-stat-item">
+                  <span className={`route-stat-item${route.metric === 'indoor_priority' ? ' is-priority' : ''}`}>
                     실외 <b>약 {Math.round(route.outdoor_distance_m)}m</b>
                   </span>
                 )}
