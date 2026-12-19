@@ -115,6 +115,50 @@ a {
   overflow: hidden;
 }
 
+.dangil-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 2px 18px;
+  flex-shrink: 0;
+}
+
+.dangil-brand > img {
+  border-radius: 14px;
+  box-shadow: 0 5px 12px rgb(37 99 235 / 15%);
+}
+
+.dangil-brand-copy strong {
+  display: flex;
+  align-items: center;
+  color: #071b3a;
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -1px;
+  line-height: 1.2;
+}
+
+.dangil-brand-copy strong > span {
+  color: var(--primary);
+}
+
+.dangil-brand-copy strong > small {
+  margin-left: 9px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.dangil-brand-copy p {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: .2px;
+}
+
 .panel-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2648,6 +2692,13 @@ a {
   background: transparent;
   color: var(--primary);
   font-size: 11px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.departure-time button[aria-pressed="true"] {
+  background: var(--primary);
+  color: #fff;
 }
 .departure-time input {
   grid-column: 1 / -1;

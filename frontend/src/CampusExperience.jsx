@@ -92,6 +92,7 @@ import {
 } from './chatReportFlow';
 import {
   extractBypassedReasons,
+  currentKstTime,
   formatKstDepartureAt,
   resolveReportsAvailable,
   scheduleStatusMessage,
@@ -136,7 +137,7 @@ export default function CampusExperience() {
     requestStartPosition,
     clearError: clearLocationError,
   } = useLocation();
-  const [departure, setDeparture] = useState('');
+  const [departure, setDeparture] = useState(() => currentKstTime());
   const departureAt = formatKstDepartureAt(departure);
   const [pendingExcludedIds, setPendingExcludedIds] = useState([]);
   const [appliedExcludedIds, setAppliedExcludedIds] = useState([]);
@@ -1769,7 +1770,9 @@ export default function CampusExperience() {
               onSelectAlternative: handleSelectAlternative,
               appliedExcludedIds,
             }}
-            onDepartureChange={(value) => choose(setDeparture, value)}
+            onDepartureChange={(value) => {
+              if (value !== departure) choose(setDeparture, value);
+            }}
             onStartChange={(value) => {
               setStartLocationMeta(null);
               clearLocationError();
