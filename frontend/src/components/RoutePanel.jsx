@@ -374,7 +374,7 @@ export default function RoutePanel({
         <button type="button" onClick={() => onDepartureChange('')} disabled={!departure}>
           {departure ? '현재 시각으로 초기화' : '지금 출발'}
         </button>
-        <input id="departure" type="datetime-local" value={departure}
+        <input id="departure" type="time" value={departure}
           onChange={event => onDepartureChange(event.target.value)} />
       </div>
 
