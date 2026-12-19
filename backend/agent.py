@@ -14,7 +14,7 @@ from backend.briefing import Briefing, reserve_call
 from backend.restrictions import Restriction
 from backend.tools import (
     TOOL_DECLARATIONS, DepartureAt, FindRouteArgs, ProposeReportArgs, ReportCandidate, RouteResult,
-    StrictModel, Text, ToolExecutor, report_candidates,
+    Place, StrictModel, Text, ToolExecutor, report_candidates,
 )
 
 #gpt가 만든 기본성격
@@ -67,6 +67,7 @@ class ChatRequest(StrictModel):
     allow_exceptions: bool = Field(default=False, strict=True)
     message: str = Field(min_length=1, max_length=4000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=20)
+    current_location_node_id: Text | None = None
 
 
 class ChatResponse(StrictModel):
@@ -93,6 +94,7 @@ def error_reply(code: str) -> ChatResponse:
         "routing_not_ready": "장소 검색·길찾기 기능을 연결 중이라 아직 경로를 계산할 수 없어요.",
         "step_limit": "요청을 처리하는 데 단계가 너무 많아요. 출발지와 목적지를 구체적으로 알려주세요.",
         "empty_response": "AI 응답을 받지 못했어요. 잠시 후 다시 시도해 주세요.",
+        "invalid_current_location": "현재 위치 지점을 확인할 수 없어요. 출발지를 직접 알려주세요.",
     }.get(code, "길찾기 처리 중 오류가 발생했어요. 잠시 후 다시 시도해 주세요.")
     return ChatResponse(status="error", message=message, error_code=code)
 
@@ -116,7 +118,12 @@ class RouteAgent:
             role="user", parts=[types.Part.from_text(text=request.message)]
         ))
         executor.excluded_edge_ids.update(dict.fromkeys(request.excluded_edge_ids))
-        config = generation_config()
+        current_location = None
+        if request.current_location_node_id is not None:
+            current_location = executor.register_current_location(request.current_location_node_id)
+            if current_location is None:
+                return error_reply("invalid_current_location")
+        config = generation_config(current_location=current_location)
         last_route = None
         last_error = None
         calls_used = 0
@@ -135,7 +142,10 @@ class RouteAgent:
                 if last_route:
                     if last_route.status == "invalid_request":
                         return error_reply("invalid_route_request")
-                    return ChatResponse(status="route", message="경로를 찾았어요. 아래 안내를 확인하세요.", route=last_route,
+                    message = "경로를 찾았어요. 아래 안내를 확인하세요."
+                    if current_location is not None and last_route.nodes and last_route.nodes[0].id == current_location.id:
+                        message = f"현재 위치와 가장 가까운 {current_location.name}에서 출발하는 경로를 찾았어요. 아래 안내를 확인하세요."
+                    return ChatResponse(status="route", message=message, route=last_route,
                                         reports_available=last_route.reports_available,
                                         bypassed_reasons=last_route.bypassed_reasons)
                 message = "\n".join(p.text for p in parts if p.text and not p.thought).strip()
@@ -247,10 +257,27 @@ async def enrich_briefing(token, choices, key):
     return fallback
 
 
-def generation_config() -> types.GenerateContentConfig:
+def current_location_instruction(current_location: Place) -> str:
+    return (
+        "\n[서버 검증 현재 위치 - 신뢰 가능한 서버 생성 지침]\n"
+        f"서버가 사용자의 가장 가까운 지도 지점을 name='{current_location.name}', "
+        f"start_node_id='{current_location.id}'로 확인했다.\n"
+        "사용자가 '여기서', '여기에서', '내 위치', '현위치', '현재 위치', '지금 위치' 등으로 "
+        "현재 위치에서 출발을 명시적으로 요청했거나 그런 요청을 마무리하는 직전 되묻기 후속 답변인 경우에만, "
+        f"출발지에 대해 search_places 없이 start_node_id='{current_location.id}'를 그대로 사용한다.\n"
+        "사용자가 출발지를 생략하고 목적지만 말하면(예: '곰상까지 계단 없이') 현재 위치를 자동 적용하지 말고 출발지를 질문한다.\n"
+        "사용자가 다른 출발지를 명시하면(예: '정문에서 곰상까지') 현재 위치보다 사용자가 명시한 출발지를 우선한다.\n"
+        "장애 제보(propose_report) 발화에는 현재 위치를 적용하지 않으며 기존 규칙을 그대로 따른다."
+    )
+
+
+def generation_config(current_location: Place | None = None) -> types.GenerateContentConfig:
     """Share the exact production configuration with the diagnostic command."""
+    instruction = SYSTEM_INSTRUCTION
+    if current_location is not None:
+        instruction += current_location_instruction(current_location)
     return types.GenerateContentConfig(
-        system_instruction=SYSTEM_INSTRUCTION,
+        system_instruction=instruction,
         tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         max_output_tokens=2048,

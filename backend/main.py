@@ -7,7 +7,7 @@ from pydantic import StrictBool, ValidationError
 
 from backend.agent import AgentUnavailable, ChatRequest, ChatResponse, enrich_briefing, run_chat
 from backend.briefing import MAX_TOKEN, Briefing, BriefingRequest, default_briefing, verified_choices
-from backend.tools import FindRouteArgs, RouteResult, call_routing
+from backend.tools import FindRouteArgs, RouteResult, call_routing, resolve_current_location_place
 from backend.graph import load_graph
 from backend.reports import UNVERIFIED, Report, ReportRequest, RateLimited, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import known_edge_ids
@@ -131,6 +131,15 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=400, detail={"code": "unknown_route_edge"})
     if request.excluded_edge_ids and not known_edge_ids(load_graph(), request.excluded_edge_ids):
         raise HTTPException(status_code=400, detail="제외 구간 ID가 올바르지 않습니다.")
+    if request.current_location_node_id is not None:
+        if resolve_current_location_place(request.current_location_node_id, load_graph()) is None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "unknown_current_location",
+                    "message": "현재 위치 지점 ID가 올바르지 않습니다.",
+                },
+            )
     try:
         reply = run_chat(request)
         if reply.status == "route" and reply.route and reply.route.status == "ok":

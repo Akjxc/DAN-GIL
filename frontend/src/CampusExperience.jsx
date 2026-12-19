@@ -68,6 +68,10 @@ import {
   revalidateSelectedCandidate,
 } from './alternatives';
 import {
+  detectCurrentLocationChatIntent,
+  formatChatLocationFailureMessage,
+} from './location';
+import {
   isValidCoordinatePair,
   mapLocationToStartNode,
   normalizeHeading,
@@ -154,6 +158,8 @@ export default function CampusExperience() {
   const lastRouteConditionsRef = useRef(null);
   const chatRequest = useRef(null);
   const chatSubmittingRef = useRef(false);
+  const pendingChatLocationRef = useRef(null);
+  const chatUserMessageSeqRef = useRef(0);
   const detourBusyRef = useRef(false);
   const pendingReportSeqRef = useRef(0);
   const reportContextRevisionRef = useRef(0);
@@ -271,6 +277,7 @@ export default function CampusExperience() {
 
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [chatBusyLabel, setChatBusyLabel] = useState('경로를 확인하고 있어요');
   const [messages, setMessages] = useState([
     { role: 'bot', text: '안녕하세요! 캠퍼스에서 어디로 가시나요?', local: true },
   ]);
@@ -311,10 +318,12 @@ export default function CampusExperience() {
   const clear = () => {
     routeRevision.current++;
     invalidatePendingChatReport();
+    pendingChatLocationRef.current = null;
     chatRequest.current?.abort();
     chatRequest.current = null;
     chatSubmittingRef.current = false;
     setBusy(false);
+    setChatBusyLabel('경로를 확인하고 있어요');
     routeRequest.current?.abort();
     routeRequest.current = null;
     alternativeRequestRef.current?.abort();
@@ -630,6 +639,7 @@ export default function CampusExperience() {
     setChatReportsUnavailable(false);
     setReportDialogOpen(false);
     setReportInitialTarget(null);
+    pendingChatLocationRef.current = null;
     setReportFeedback('실시간 통제 제보가 등록되었습니다 (2시간 후 자동 만료).');
 
     reportDialogSourceRef.current = null;
@@ -1261,6 +1271,7 @@ export default function CampusExperience() {
   }
 
   function handleCancelPendingReport() {
+    pendingChatLocationRef.current = null;
     setPendingReport(null);
     setMessages((m) => [
       ...m,
@@ -1410,6 +1421,7 @@ export default function CampusExperience() {
     const followup = classifyChatFollowup(text, pendingReport);
     if (followup === 'cancel') {
       setInput('');
+      pendingChatLocationRef.current = null;
       setPendingReport(null);
       setMessages((m) => [
         ...m,
@@ -1431,6 +1443,10 @@ export default function CampusExperience() {
       return;
     }
 
+    const wantsCurrentLocation = detectCurrentLocationChatIntent(text);
+    const priorMessages = messages;
+    let resolvedLocation = null;
+
     setInput('');
     routeRequest.current?.abort();
     routeRequest.current = null;
@@ -1442,15 +1458,87 @@ export default function CampusExperience() {
     chatSubmittingRef.current = true;
     setBusy(true);
     const revision = routeRevision.current;
-    setMessages((m) => [...m, { role: 'user', text }]);
+
     try {
+      if (wantsCurrentLocation) {
+        chatUserMessageSeqRef.current += 1;
+        const userMsgId = `chat-user-${chatUserMessageSeqRef.current}`;
+        setMessages((m) => [...m, { id: userMsgId, role: 'user', text, local: true }]);
+        setChatBusyLabel('현재 위치를 확인하고 있어요');
+
+        let position = null;
+        if (
+          locationTracking &&
+          userLocation &&
+          isValidCoordinatePair(userLocation.latitude, userLocation.longitude)
+        ) {
+          position = userLocation;
+        } else {
+          const fixResult = await requestStartPosition();
+          if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+          if (!fixResult || fixResult.cancelled) return;
+          if (!fixResult.ok || !fixResult.position) {
+            pendingChatLocationRef.current = null;
+            setMessages((m) => [
+              ...m,
+              {
+                role: 'bot',
+                text: formatChatLocationFailureMessage(fixResult.error?.message),
+                local: true,
+              },
+            ]);
+            return;
+          }
+          position = fixResult.position;
+        }
+
+        const mapped = mapLocationToStartNode(position, {
+          nodes: allNodes,
+          edges: allEdges,
+          serverPlaceIds,
+          activeBlocks,
+          excludedEdgeIds: appliedExcludedIds,
+          nowMs: Date.now(),
+        });
+        if (mapped.status !== 'ok' || !mapped.node) {
+          pendingChatLocationRef.current = null;
+          setMessages((m) => [
+            ...m,
+            {
+              role: 'bot',
+              text: formatChatLocationFailureMessage(mapped.message),
+              local: true,
+            },
+          ]);
+          return;
+        }
+
+        resolvedLocation = {
+          nodeId: mapped.node.id,
+          nodeName: mapped.node.name || mapped.node.id,
+          distanceM: mapped.distanceM,
+          message: mapped.message,
+        };
+        setMessages((m) =>
+          m.map((item) => (item.id === userMsgId ? { ...item, local: false } : item)),
+        );
+        setChatBusyLabel('경로를 확인하고 있어요');
+      } else {
+        setMessages((m) => [...m, { role: 'user', text }]);
+        setChatBusyLabel('경로를 확인하고 있어요');
+        if (pendingChatLocationRef.current) {
+          resolvedLocation = pendingChatLocationRef.current;
+        }
+      }
+
       const routeEdgeIds = (route?.edges || [])
         .map((edge) => edge?.id)
         .filter((id) => typeof id === 'string' && Object.hasOwn(allEdgesById, id));
-      const answer = await sendChatMessage(text, messages, {
+      const answer = await sendChatMessage(text, priorMessages, {
         departureAt,
         excludedEdgeIds: appliedExcludedIds,
         routeEdgeIds,
+        currentLocationNodeId: resolvedLocation?.nodeId,
         signal: controller.signal,
       });
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
@@ -1470,6 +1558,7 @@ export default function CampusExperience() {
         { role: 'bot', text: botText, local: answer.status === 'error' },
       ]);
       if (answer.status === 'report_candidate' || answer.status === 'report_clarification') {
+        pendingChatLocationRef.current = null;
         pendingReportSeqRef.current += 1;
         const nextPending = buildPendingReport(answer, {
           id: `chat-report-${pendingReportSeqRef.current}`,
@@ -1478,6 +1567,7 @@ export default function CampusExperience() {
         });
         setPendingReport(nextPending);
       } else if (answer.status === 'route' && answer.route?.nodes?.length) {
+        pendingChatLocationRef.current = null;
         setPendingReport(null);
         const chatConditions = resolveChatRouteConditions(answer.route, {
           start,
@@ -1494,6 +1584,18 @@ export default function CampusExperience() {
         setEnd(chatConditions.end);
         setMode(chatConditions.mode);
         setIndoorAvoidStairs(chatConditions.indoorAvoidStairs);
+        if (resolvedLocation && chatConditions.start === resolvedLocation.nodeId) {
+          setStartLocationMeta({
+            status: 'ok',
+            nodeId: resolvedLocation.nodeId,
+            nodeName: resolvedLocation.nodeName,
+            distanceM: resolvedLocation.distanceM,
+            requiresManualSelection: false,
+            message: resolvedLocation.message,
+          });
+        } else {
+          setStartLocationMeta(null);
+        }
         displayRoute({
           ...answer.route,
           reports_available: resolveReportsAvailable(
@@ -1503,6 +1605,7 @@ export default function CampusExperience() {
           bypassed_reasons: extractBypassedReasons(answer.bypassed_reasons, answer.route.bypassed_reasons),
         }, 'chat');
       } else if (answer.status === 'no_route') {
+        pendingChatLocationRef.current = null;
         setPendingReport(null);
         if (answer.alternative_request) {
           lastRouteConditionsRef.current = buildStrictConditionsFromAlternativeRequest(
@@ -1531,16 +1634,21 @@ export default function CampusExperience() {
         clear();
         displayRoute(answer, 'chat');
       } else if (answer.status === 'reply') {
+        pendingChatLocationRef.current = resolvedLocation || null;
         setPendingReport(null);
+      } else {
+        pendingChatLocationRef.current = null;
       }
     } catch (error) {
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      pendingChatLocationRef.current = null;
       setMessages((m) => [...m, { role: 'bot', text: error.message, local: true }]);
     } finally {
       if (chatRequest.current === controller) {
         chatRequest.current = null;
         chatSubmittingRef.current = false;
         setBusy(false);
+        setChatBusyLabel('경로를 확인하고 있어요');
       }
     }
   }
@@ -1729,6 +1837,7 @@ export default function CampusExperience() {
               setEditingRoute,
               messages,
               busy,
+              chatBusyLabel,
               chatBottomRef,
               input,
               setInput,

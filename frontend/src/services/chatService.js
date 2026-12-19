@@ -3,7 +3,7 @@ import { normalizeEdgeIds } from "../segmentSelection.js";
 export async function sendChatMessage(
   message,
   messages = [],
-  { departureAt, excludedEdgeIds = [], routeEdgeIds = [], signal } = {},
+  { departureAt, excludedEdgeIds = [], routeEdgeIds = [], currentLocationNodeId, signal } = {},
 ) {
   const history = messages
     .filter(({ local }) => !local)
@@ -15,19 +15,25 @@ export async function sendChatMessage(
 
   const normalizedExcluded = normalizeEdgeIds(excludedEdgeIds);
   const normalizedRouteEdges = normalizeEdgeIds(routeEdgeIds);
+  const normalizedLocationId =
+    typeof currentLocationNodeId === "string" ? currentLocationNodeId.trim() : "";
+  const payload = {
+    message,
+    history,
+    departure_at: departureAt,
+    excluded_edge_ids: normalizedExcluded,
+    route_edge_ids: normalizedRouteEdges,
+  };
+  if (normalizedLocationId) {
+    payload.current_location_node_id = normalizedLocationId;
+  }
   let response;
   try {
     response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal,
-      body: JSON.stringify({
-        message,
-        history,
-        departure_at: departureAt,
-        excluded_edge_ids: normalizedExcluded,
-        route_edge_ids: normalizedRouteEdges,
-      }),
+      body: JSON.stringify(payload),
     });
   } catch (error) {
     if (error?.name === "AbortError") throw error;
