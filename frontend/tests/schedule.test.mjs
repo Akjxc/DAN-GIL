@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractBypassedReasons,
+  currentKstTime,
   formatKstDepartureAt,
   formatKstDisplayLabel,
   isReportsUnavailable,
@@ -29,6 +30,7 @@ test('formatKstDepartureAt omits empty values and formats KST input with +09:00 
 
 test('time-only departures use today in Korea even before the UTC date changes', () => {
   const now = new Date('2026-12-19T16:00:00Z');
+  assert.equal(currentKstTime(now), '01:00');
   assert.equal(formatKstDepartureAt('09:30', now), '2026-12-20T09:30:00+09:00');
   assert.equal(formatKstDepartureAt('24:00', now), undefined);
   assert.equal(formatKstDisplayLabel('09:30'), '09:30 (KST)');

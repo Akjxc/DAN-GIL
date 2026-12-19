@@ -92,8 +92,11 @@ import {
 } from './chatReportFlow';
 import {
   extractBypassedReasons,
+  currentKstTime,
   formatKstDepartureAt,
   resolveReportsAvailable,
+  scheduleStatusMessage,
+  summarizeScheduleStatus,
 } from './schedule';
 
 const MODES = [
@@ -134,7 +137,7 @@ export default function CampusExperience() {
     requestStartPosition,
     clearError: clearLocationError,
   } = useLocation();
-  const [departure, setDeparture] = useState('');
+  const [departure, setDeparture] = useState(() => currentKstTime());
   const departureAt = formatKstDepartureAt(departure);
   const [pendingExcludedIds, setPendingExcludedIds] = useState([]);
   const [appliedExcludedIds, setAppliedExcludedIds] = useState([]);
@@ -222,6 +225,11 @@ export default function CampusExperience() {
   const [zoom, setZoom] = useState(1);
   const [live, setLive] = useState(hasKakaoMapKey());
   const [mapError, setMapError] = useState('');
+  const handleRetryKakaoMap = useCallback(() => {
+    if (!hasKakaoMapKey()) return;
+    setMapError('');
+    setLive(true);
+  }, []);
   const [panelMode, setPanelMode] = useState('manual');
   const [viewport, setViewport] = useState(() => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 1440;
@@ -1555,6 +1563,8 @@ export default function CampusExperience() {
     ...appliedConditions.routeChips,
     ...appliedConditions.contextChips,
   ];
+  const routeScheduleStatus = route ? summarizeScheduleStatus(route.edges) : null;
+  const routeScheduleMessage = routeScheduleStatus ? scheduleStatusMessage(routeScheduleStatus) : '';
 
   const exclusionBarNode = showExclusionBar ? (
     <div
@@ -1680,23 +1690,16 @@ export default function CampusExperience() {
                   <span className="mobile-report-badge">{activeBlocks.length}</span>
                 )}
               </button>
-              <button
-                type="button"
-                className="mobile-icon-btn map-kind-btn"
-                aria-label={live ? '캠퍼스맵 보기' : '카카오맵 보기'}
-                onClick={() => {
-                  if (hasKakaoMapKey()) {
-                    setMapError('');
-                    setLive((v) => !v);
-                  } else {
-                    setMapError(
-                      '카카오 지도를 사용하려면 frontend/.env에 VITE_KAKAO_MAP_KEY를 설정해 주세요.',
-                    );
-                  }
-                }}
-              >
-                {live ? '개략' : '지도'}
-              </button>
+              {!live && hasKakaoMapKey() && (
+                <button
+                  type="button"
+                  className="mobile-icon-btn map-retry-mobile-btn"
+                  aria-label="카카오맵 다시 시도"
+                  onClick={handleRetryKakaoMap}
+                >
+                  재시도
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1768,7 +1771,9 @@ export default function CampusExperience() {
               onSelectAlternative: handleSelectAlternative,
               appliedExcludedIds,
             }}
-            onDepartureChange={(value) => choose(setDeparture, value)}
+            onDepartureChange={(value) => {
+              if (value !== departure) choose(setDeparture, value);
+            }}
             onStartChange={(value) => {
               setStartLocationMeta(null);
               clearLocationError();
@@ -1797,7 +1802,7 @@ export default function CampusExperience() {
             <div className="map-toolbar-title">
               <i aria-hidden="true" />
               <span>단국대학교 죽전캠퍼스</span>
-              <span className="map-kind">{live ? '카카오맵' : '좌표 기반 캠퍼스맵'}</span>
+              {!live && <span className="map-kind">임시 지도</span>}
             </div>
             {searched && route && mapConditionChips.length > 0 && (
               <div
@@ -1834,22 +1839,28 @@ export default function CampusExperience() {
                   </span>
                 )}
               </button>
-              <button
-                type="button"
-                className="map-mode-toggle-btn"
-                onClick={() => {
-                  if (hasKakaoMapKey()) {
-                    setMapError('');
-                    setLive((v) => !v);
-                  } else {
-                    setMapError(
-                      '카카오 지도를 사용하려면 frontend/.env에 VITE_KAKAO_MAP_KEY를 설정해 주세요.',
-                    );
-                  }
-                }}
-              >
-                {live ? '캠퍼스맵 보기' : '카카오맵 보기'} ↗
-              </button>
+              {route && (
+                <div
+                  className={`map-schedule-status is-${routeScheduleStatus}`}
+                  role="status"
+                  aria-label={`시간대별 통제: ${routeScheduleMessage}`}
+                  title={`시간대별 통제 · ${routeScheduleMessage}`}
+                  data-testid="map-schedule-status"
+                >
+                  <span className="map-schedule-icon" aria-hidden="true">◷</span>
+                  <span className="map-schedule-label">시간대별 통제</span>
+                  <span className="map-schedule-value">{routeScheduleMessage}</span>
+                </div>
+              )}
+              {!live && hasKakaoMapKey() && (
+                <button
+                  type="button"
+                  className="map-retry-btn"
+                  onClick={handleRetryKakaoMap}
+                >
+                  카카오맵 다시 시도
+                </button>
+              )}
             </div>
           </div>
           <div
@@ -1892,7 +1903,7 @@ export default function CampusExperience() {
                 }}
                 onError={(e) => {
                   setMapError(
-                    e?.message || '카카오맵을 불러오지 못해 캠퍼스맵으로 전환했습니다.',
+                    e?.message || '카카오맵을 불러오지 못해 임시 지도로 표시하고 있습니다.',
                   );
                   setLive(false);
                 }}
@@ -2812,7 +2823,7 @@ export default function CampusExperience() {
               </div>
             )}
             <div className="map-caption">
-              {live ? 'Kakao Maps' : '입력 좌표 기반 개략도 · 건물 도형은 실제 외곽선이 아닙니다'}
+              {live ? 'Kakao Maps' : '대체 캠퍼스 지도'}
             </div>
           </div>
           <div className="map-bottom">
@@ -2872,11 +2883,27 @@ export default function CampusExperience() {
             </div>
           )}
           {mapError && (
-            <div className="map-feedback" role="status">
-              {mapError}
-              <button type="button" onClick={() => setMapError('')} aria-label="알림 닫기">
-                ×
-              </button>
+            <div className="map-feedback map-error-feedback" role="status">
+              <span>{mapError}</span>
+              <div className="map-feedback-actions">
+                {!live && hasKakaoMapKey() && (
+                  <button
+                    type="button"
+                    className="map-feedback-retry"
+                    onClick={handleRetryKakaoMap}
+                  >
+                    다시 시도
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="map-feedback-close"
+                  onClick={() => setMapError('')}
+                  aria-label="알림 닫기"
+                >
+                  ×
+                </button>
+              </div>
             </div>
           )}
         </main>
