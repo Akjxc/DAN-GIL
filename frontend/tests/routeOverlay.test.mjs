@@ -161,14 +161,14 @@ test('buildRouteVisualModel prevents badge collisions on tight social 18.4m span
   const socialBadges = focused.badges.filter((b) => b.portalKey === 'social-1');
   assert.ok(socialBadges.length <= 1);
 
-  // Engineering1 expands into entry + exit + gradient floor-change badge with unmapped notice
+  // Engineering1 expands into entry + exit + gradient floor-change badge with building guidance
   const eng1Entry = focused.badges.find((b) => b.id === 'portal-entry-engineering1-1');
   const eng1Exit = focused.badges.find((b) => b.id === 'portal-exit-engineering1-1');
   const eng1Via = focused.badges.find((b) => b.id === 'portal-via-engineering1-1');
   assert.ok(eng1Entry && eng1Exit && eng1Via);
   assert.equal(eng1Via.kind, 'floor-change');
-  assert.match(eng1Via.label, /엘리베이터 1F→4F/);
-  assert.match(eng1Via.subLabel, /건물 안내/);
+  assert.equal(eng1Via.label, '제1공학관 1F→4F');
+  assert.equal(eng1Via.subLabel, '엘리베이터 이용');
 
   // No overlap in focused mode either
   for (let i = 0; i < focused.badges.length; i += 1) {
@@ -184,6 +184,36 @@ test('buildRouteVisualModel prevents badge collisions on tight social 18.4m span
   // Hovering exposes detail junction label
   const hoveredJunction = focused.junctions.find((j) => j.id === 'hyeDangEngineering3Jc');
   assert.equal(hoveredJunction.showHoverLabel, true);
+});
+
+test('compact building badges identify the travel method regardless of facility coordinates', () => {
+  for (const [via, subtitle] of [['elevator', '엘리베이터 이용'], ['stair', '계단 이용']]) {
+    for (const mapped of [false, true]) {
+      const { nodes, edges } = buildSampleDentalToBearRoute();
+      const facility = nodes.find(n => n.id === 'engineering1Elevator');
+      facility.kind = via;
+      if (mapped) Object.assign(facility, c(37.321, 127.126));
+      for (const edge of edges) {
+        if ([edge.from, edge.to].includes(facility.id)) edge.condition = via;
+      }
+      const portals = buildPortals(nodes, edges);
+      const portal = portals.find(p => p.buildingId === 'engineering1');
+      const model = buildRouteVisualModel({
+        route: { nodes, edges, portals, mapSegments: buildRouteSegments(nodes, edges) },
+        startId: 'dentalJc',
+        endId: 'bearStatue',
+        activeItem: { ...portal, kind: 'portal' },
+        isZoomedIn: false,
+        projectToScreen: node => {
+          const p = svgPosition(node);
+          return { x: p.x * 0.5, y: p.y * 0.5 };
+        },
+      });
+      const badge = model.badges.find(b => b.id === `portal-combined-${portal.key}`);
+      assert.equal(badge.label, '제1공학관 1F→4F');
+      assert.equal(badge.subLabel, subtitle);
+    }
+  }
 });
 
 test('unmapped portal produces building notice without inventing coordinates', () => {
@@ -337,6 +367,8 @@ test('showEntrances is a strict master switch for non-endpoint, non-active badge
   const epOn = buildRouteVisualModel({ ...epCommon, showEntrances: true });
   const epViaOn = epOn.badges.find(isViaEndpoint);
   assert.ok(epViaOn, 'showEntrances: true should reveal endpoint floor-change badge');
+  assert.equal(epViaOn.label, '제1공학관 1F→4F');
+  assert.equal(epViaOn.subLabel, '엘리베이터 이용');
   const epActive = buildRouteVisualModel({
     ...epCommon,
     showEntrances: false,

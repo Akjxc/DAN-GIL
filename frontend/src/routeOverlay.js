@@ -224,18 +224,11 @@ function formatPortalFloorSpan(portal) {
   return entry || exit || '';
 }
 
-function formatPortalViaLabel(portal) {
-  const span = formatPortalFloorSpan(portal);
-  if (portal.via === 'elevator') {
-    return span ? `엘리베이터 ${span}` : '엘리베이터';
-  }
-  if (portal.via === 'stair') {
-    return span ? `계단 ${span}` : '계단';
-  }
-  if (portal.via === 'slope') {
-    return span ? `경사 ${span}` : '경사 이동';
-  }
-  return span || '';
+function formatPortalViaLabel(via) {
+  if (via === 'elevator') return '엘리베이터 이용';
+  if (via === 'stair') return '계단 이용';
+  if (via === 'slope') return '경사 이동';
+  return null;
 }
 
 function buildPortalNodeGroups(nodes = [], portals = []) {
@@ -426,18 +419,18 @@ export function buildRouteVisualModel({
       mappedGroupNodes.length > 1 && mappedGroupNodes.at(-1).id !== entryNode?.id
         ? mappedGroupNodes.at(-1)
         : null;
-    const hasUnmappedElevator = groupNodes.some(
-      (n) => n.kind === 'elevator' && !hasCoordinates(n),
-    );
+    const floorSpan = formatPortalFloorSpan(portal);
+    const buildingLabel = floorSpan ? `${portal.buildingName} ${floorSpan}` : portal.buildingName;
+    const viaLabel = formatPortalViaLabel(portal.via);
 
     if (!entryNode) {
       unmappedPortals.push({
         key: portal.key,
         buildingId: portal.buildingId,
         buildingName: portal.buildingName,
-        floorSpan: formatPortalFloorSpan(portal),
+        floorSpan,
         via: portal.via,
-        viaLabel: formatPortalViaLabel(portal),
+        viaLabel,
         isActive,
       });
       continue;
@@ -445,11 +438,11 @@ export function buildRouteVisualModel({
 
     const entryFloorText = formatFloor(portal.entryFloor);
     const exitFloorText = formatFloor(portal.exitFloor);
-    const viaLabel = formatPortalViaLabel(portal);
     const isFloorChange =
       portal.entryFloor != null &&
       portal.exitFloor != null &&
       portal.entryFloor !== portal.exitFloor;
+    const showFloorChange = portal.via === 'elevator' || isFloorChange;
 
     let spanPx = 0;
     if (entryNode && exitNode) {
@@ -518,10 +511,9 @@ export function buildRouteVisualModel({
           )
         : null;
 
-      // Gradient floor-change badge anchored along the real-coordinate midpoint WITHOUT
-      // placing any fake coordinate pin/dot, explicitly tagged as building guidance if unmapped.
+      // The midpoint represents the building traversal, not a facility location.
       let floorChangeBadge = null;
-      if (viaLabel && (portal.via === 'elevator' || isFloorChange)) {
+      if (showFloorChange) {
         const midpointCoord = {
           latitude: (entryNode.latitude + exitNode.latitude) / 2,
           longitude: (entryNode.longitude + exitNode.longitude) / 2,
@@ -533,13 +525,12 @@ export function buildRouteVisualModel({
             via: portal.via,
             portalKey: portal.key,
             buildingName: portal.buildingName,
-            label: viaLabel,
-            subLabel: hasUnmappedElevator ? '건물 안내 · 승강기 좌표 미확인' : '수직 이동',
+            label: buildingLabel,
+            subLabel: viaLabel,
             coordNode: midpointCoord,
             nodeId: entryNode.id,
             isActive,
             isSchematicMidpoint: true,
-            hasUnmappedElevator,
             gap: 12,
             priority: isActive ? 90 : 70,
           },
@@ -549,7 +540,7 @@ export function buildRouteVisualModel({
 
       const entryOk = entryOccupiedByEndpoint || Boolean(entryBadge);
       const exitOk = exitOccupiedByEndpoint || Boolean(exitBadge);
-      const viaOk = !viaLabel || !(portal.via === 'elevator' || isFloorChange) || Boolean(floorChangeBadge);
+      const viaOk = !showFloorChange || Boolean(floorChangeBadge);
 
       if (entryOk && exitOk && viaOk) {
         if (entryBadge) portalPlaced.push(entryBadge);
@@ -565,7 +556,6 @@ export function buildRouteVisualModel({
     if (!usedExpanded) {
       const anchorNode = entryNode;
       const anchorIsEndpoint = anchorNode.id === startId || anchorNode.id === endId;
-      const floorSpan = formatPortalFloorSpan(portal);
       const shouldShowCombined =
         !anchorIsEndpoint && (isActive || showEntrances);
 
@@ -576,17 +566,9 @@ export function buildRouteVisualModel({
             : portal.via === 'stair'
               ? 'portal-combined-stair'
               : 'entrance';
-        const combinedLabel = exitNode && floorSpan
-          ? `${portal.buildingName} ${floorSpan}`
-          : floorSpan
-            ? `${portal.buildingName} ${floorSpan}`
-            : portal.buildingName;
-        const combinedSub =
-          isActive && portal.via === 'elevator'
-            ? `${exitNode ? `${entryFloorText} 진입 → ${exitFloorText} 진출 · ` : ''}${hasUnmappedElevator ? '승강기 건물 안내' : '엘리베이터'}`
-            : isActive && exitNode && entryFloorText && exitFloorText
-              ? `${entryFloorText} 진입 → ${exitFloorText} 진출`
-              : null;
+        const combinedSub = viaLabel || (exitNode && entryFloorText && exitFloorText
+          ? `${entryFloorText} 진입 → ${exitFloorText} 진출`
+          : null);
 
         const combinedBadge = tryPlaceBadge(
           {
@@ -595,12 +577,11 @@ export function buildRouteVisualModel({
             via: portal.via,
             portalKey: portal.key,
             buildingName: portal.buildingName,
-            label: combinedLabel,
-            subLabel: combinedSub,
+            label: buildingLabel,
+            subLabel: isActive ? combinedSub : null,
             coordNode: anchorNode,
             nodeId: anchorNode.id,
             isActive,
-            hasUnmappedElevator,
             force: isActive,
             gap: 12,
             priority: isActive ? 95 : 70,
@@ -608,7 +589,7 @@ export function buildRouteVisualModel({
           ['top', 'right', 'bottom', 'left'],
         );
         if (combinedBadge) portalPlaced.push(combinedBadge);
-      } else if (anchorIsEndpoint && (isActive || showEntrances) && viaLabel && (portal.via === 'elevator' || isFloorChange)) {
+      } else if (anchorIsEndpoint && (isActive || showEntrances) && showFloorChange) {
         const floorBadge = tryPlaceBadge(
           {
             id: `portal-via-endpoint-${portal.key}`,
@@ -616,12 +597,11 @@ export function buildRouteVisualModel({
             via: portal.via,
             portalKey: portal.key,
             buildingName: portal.buildingName,
-            label: viaLabel,
-            subLabel: hasUnmappedElevator ? '건물 안내 · 승강기 좌표 미확인' : '수직 이동',
+            label: buildingLabel,
+            subLabel: viaLabel,
             coordNode: anchorNode,
             nodeId: anchorNode.id,
             isActive,
-            hasUnmappedElevator,
             gap: 18,
             priority: isActive ? 90 : 70,
           },
