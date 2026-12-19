@@ -95,15 +95,16 @@ export function getBlockTrackingId(block) {
 
 /**
  * Return unexpired blocks that intersect `route` and have not already triggered a
- * reroute (tracked in `handledIds`). Callers record returned IDs into `handledIds`
- * so a single block triggers at most one automatic reroute.
+ * successful reroute (tracked in `handledIds`). Uses `getBlockTrackingId(block)` (the
+ * report ID when present, falling back to `blockKey(block)` only if ID is absent) so a
+ * brand-new report ID for the same target/reason is still detected.
  */
 export function findRelevantNewBlocks(blocks, route, handledIds = new Set(), nowMs = Date.now()) {
   if (!route) return [];
   const active = filterActiveBlocks(blocks, nowMs);
   return active.filter((block) => {
     const trackingId = getBlockTrackingId(block);
-    if (handledIds.has(trackingId) || handledIds.has(blockKey(block))) return false;
+    if (handledIds.has(trackingId)) return false;
     return blockAffectsRoute(block, route);
   });
 }

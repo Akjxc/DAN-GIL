@@ -91,3 +91,21 @@ test('detectKeyboardOpen identifies significant visualViewport height reduction'
   assert.equal(detectKeyboardOpen(844, 520), true);
   assert.equal(detectKeyboardOpen(800, 460), true);
 });
+
+test('getSheetHeightPx expands collapsed height for stacked exclusion bar + timeline without exceeding viewport', () => {
+  const portraitBase = getSheetHeightPx('collapsed', 800, { hasTopSlot: true });
+  const portraitStacked = getSheetHeightPx('collapsed', 800, {
+    hasTopSlot: true,
+    topSlotExtraPx: 54,
+  });
+  assert.equal(portraitStacked, portraitBase + 54);
+  assert.ok(portraitStacked <= 800 - 72);
+
+  const landscapeStacked = getSheetHeightPx('collapsed', 360, {
+    isLandscape: true,
+    hasTopSlot: true,
+    topSlotExtraPx: 48,
+  });
+  assert.ok(landscapeStacked > getSheetHeightPx('collapsed', 360, { isLandscape: true, hasTopSlot: true }));
+  assert.ok(landscapeStacked <= 360 - 72);
+});

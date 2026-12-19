@@ -61,8 +61,10 @@ import {
 } from './services/routeService';
 import {
   buildStrictConditionsFromAlternativeRequest,
+  formatActiveRouteStairSummary,
   hasAlternativeRequest,
   normalizeAlternativesResponse,
+  revalidateSelectedCandidate,
 } from './alternatives';
 import {
   isValidCoordinatePair,
@@ -431,7 +433,7 @@ export default function CampusExperience() {
 
   const rerouteWithCurrentConditions = useCallback(async ({ reason = 'sync' } = {}) => {
     const conditions = lastRouteConditionsRef.current;
-    if (!conditions || !searchedRef.current) return;
+    if (!conditions || !searchedRef.current) return false;
 
     routeRevision.current += 1;
     const revision = routeRevision.current;
@@ -451,7 +453,7 @@ export default function CampusExperience() {
         conditions.end,
         conditions.avoid,
         controller.signal,
-        conditions.mode,
+        conditions.retryMode ?? conditions.mode,
         {
           departureAt: conditions.departureAt,
           excludedEdgeIds: mergeExcludedEdgeIds(
@@ -460,12 +462,15 @@ export default function CampusExperience() {
           ),
         },
       );
-      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+      if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) {
+        return false;
+      }
       invalidatePendingChatReport();
       displayRoute(result, routeRef.current?.source || 'search');
       if (reason === 'sync') {
         setReportFeedback('실시간 통제 제보가 반영되어 경로를 다시 탐색했습니다.');
       }
+      return true;
     } catch (error) {
       if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
         setRouteError(
@@ -474,6 +479,7 @@ export default function CampusExperience() {
             : error.message,
         );
       }
+      return false;
     } finally {
       if (routeRequest.current === controller) {
         routeRequest.current = null;
@@ -500,6 +506,14 @@ export default function CampusExperience() {
         setBlocksUnavailable(false);
         setChatReportsUnavailable(false);
 
+        // Prune expired IDs so newly submitted reports with fresh IDs are never suppressed.
+        const activeTrackingIds = new Set(nextActive.map((block) => getBlockTrackingId(block)));
+        for (const handledId of Array.from(handledAutoRerouteIdsRef.current)) {
+          if (!activeTrackingIds.has(handledId)) {
+            handledAutoRerouteIdsRef.current.delete(handledId);
+          }
+        }
+
         if (allowAutoReroute && routeRef.current) {
           const relevant = findRelevantNewBlocks(
             nextActive,
@@ -508,11 +522,13 @@ export default function CampusExperience() {
             nowMs,
           );
           if (relevant.length > 0) {
-            for (const block of relevant) {
-              handledAutoRerouteIdsRef.current.add(getBlockTrackingId(block));
-              handledAutoRerouteIdsRef.current.add(blockKey(block));
+            const candidateIds = relevant.map((block) => getBlockTrackingId(block));
+            const succeeded = await rerouteWithCurrentConditions({ reason: 'sync' });
+            if (succeeded) {
+              for (const id of candidateIds) {
+                handledAutoRerouteIdsRef.current.add(id);
+              }
             }
-            rerouteWithCurrentConditions({ reason: 'sync' });
           }
         }
       } catch (error) {
@@ -935,7 +951,7 @@ export default function CampusExperience() {
     }
   }
 
-  function handleSelectAlternative(candidate) {
+  async function handleSelectAlternative(candidate) {
     if (!candidate?.route || candidate.route.status !== 'ok') return;
     const altRequest = alternativeComparison?.request || noRouteInfo?.alternative_request;
     const source = alternativeComparison?.source || noRouteInfo?.source || 'search';
@@ -952,24 +968,102 @@ export default function CampusExperience() {
           departureAt,
         }),
     );
-    lastRouteConditionsRef.current = strictConditions;
-    if (strictConditions.excludedEdgeIds?.length) {
-      setAppliedExcludedIds((prev) => mergeExcludedEdgeIds(prev, strictConditions.excludedEdgeIds));
-    }
-    setStart(strictConditions.start);
-    setEnd(strictConditions.end);
-    setMode(strictConditions.mode);
-    setIndoorAvoidStairs(strictConditions.indoorAvoidStairs);
 
     routeRevision.current += 1;
-    displayRoute(candidate.route, source, {
-      alternativeMeta: {
-        kind: candidate.kind,
-        label: candidate.label,
-        includes_stairs: candidate.includes_stairs,
-      },
-    });
-    if (isMobile) setSheetSnap('default');
+    const revision = routeRevision.current;
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    chatSubmittingRef.current = false;
+    setBusy(false);
+    routeRequest.current?.abort();
+    routeRequest.current = null;
+    alternativeRequestRef.current?.abort();
+    const controller = new AbortController();
+    alternativeRequestRef.current = controller;
+    setRouteBusy(true);
+    setRouteError('');
+
+    try {
+      let latestBlocks = activeBlocks;
+      try {
+        const fetchedBlocks = await fetchActiveBlocks(controller.signal);
+        if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+        const nowMs = Date.now();
+        latestBlocks = filterActiveBlocks(fetchedBlocks, nowMs);
+        setClockNow(nowMs);
+        setRawBlocks(latestBlocks);
+        setBlocksUnavailable(false);
+        setChatReportsUnavailable(false);
+      } catch (blockErr) {
+        if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+        if (blockErr?.name !== 'AbortError') {
+          setBlocksUnavailable(true);
+        }
+      }
+
+      if (altRequest) {
+        const freshResult = await requestRouteAlternatives(altRequest, controller.signal, {
+          extraExcludedEdgeIds: appliedExcludedIdsRef.current,
+        });
+        if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
+        const normalized = normalizeAlternativesResponse(freshResult);
+        const validation = revalidateSelectedCandidate(candidate, normalized, {
+          activeBlocks: latestBlocks,
+          excludedEdgeIds: appliedExcludedIdsRef.current,
+        });
+        if (!validation.ok) {
+          if (normalized.noRouteInfo) {
+            setNoRouteInfo((prev) => ({
+              ...(prev || {}),
+              ...normalized.noRouteInfo,
+              alternative_request: normalized.noRouteInfo.alternative_request ?? altRequest,
+              source,
+            }));
+          }
+          setAlternativeComparison({
+            status: validation.refreshedAlternatives.length > 0 ? 'loaded' : 'error',
+            request: altRequest,
+            items: validation.refreshedAlternatives,
+            error: validation.message,
+            source,
+          });
+          setRouteError(validation.message);
+          return;
+        }
+        candidate = validation.candidate;
+      }
+
+      lastRouteConditionsRef.current = strictConditions;
+      if (strictConditions.excludedEdgeIds?.length) {
+        setAppliedExcludedIds((prev) => mergeExcludedEdgeIds(prev, strictConditions.excludedEdgeIds));
+      }
+      setStart(strictConditions.start);
+      setEnd(strictConditions.end);
+      setMode(strictConditions.mode);
+      setIndoorAvoidStairs(strictConditions.indoorAvoidStairs);
+
+      displayRoute(candidate.route, source, {
+        alternativeMeta: {
+          kind: candidate.kind,
+          label: candidate.label,
+          includes_stairs: candidate.includes_stairs,
+        },
+      });
+      if (isMobile) setSheetSnap('default');
+    } catch (error) {
+      if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
+        setRouteError(
+          error instanceof TypeError
+            ? '경로 서버에 연결하지 못했어요. 백엔드 실행 상태를 확인해 주세요.'
+            : error.message,
+        );
+      }
+    } finally {
+      if (alternativeRequestRef.current === controller) {
+        alternativeRequestRef.current = null;
+      }
+      setRouteBusy(false);
+    }
   }
 
   async function search() {
@@ -1051,7 +1145,7 @@ export default function CampusExperience() {
         conditions.end,
         conditions.avoid,
         controller.signal,
-        conditions.mode,
+        conditions.retryMode ?? conditions.mode,
         {
           departureAt: conditions.departureAt,
           excludedEdgeIds: targetExcludedIds,
@@ -1125,7 +1219,7 @@ export default function CampusExperience() {
         conditions.end,
         conditions.avoid,
         controller.signal,
-        conditions.mode,
+        conditions.retryMode ?? conditions.mode,
         {
           departureAt: conditions.departureAt,
           excludedEdgeIds: [],
@@ -1257,7 +1351,7 @@ export default function CampusExperience() {
         conditions.end,
         conditions.avoid,
         controller.signal,
-        conditions.mode,
+        conditions.retryMode ?? conditions.mode,
         {
           departureAt: conditions.departureAt,
           excludedEdgeIds: targetExcludedIds,
@@ -1534,7 +1628,13 @@ export default function CampusExperience() {
               <span className="mobile-search-icon" aria-hidden="true">⌕</span>
               <span className="mobile-search-text">
                 <b>{startLabel} → {endLabel}</b>
-                <small>{activeModeObj?.name || '길찾기'}{searched && route ? '' : ' · 눌러서 검색'}</small>
+                <small>
+                  {searched && route
+                    ? formatActiveRouteStairSummary(route, activeAlternativeMeta) ||
+                      activeModeObj?.name ||
+                      '길찾기'
+                    : `${activeModeObj?.name || '길찾기'} · 눌러서 검색`}
+                </small>
               </span>
             </button>
             <div className="mobile-search-actions">
@@ -2710,11 +2810,11 @@ export default function CampusExperience() {
               ))}
             </div>
             <span className="map-legend">
-              <i className="legend-route" aria-hidden="true" /> 실외 보행
-              <i className="legend-indoor" aria-hidden="true" /> 실내 개략
-              <i className="legend-elevator" aria-hidden="true" /> 수직 이동
-              <i className="legend-block" aria-hidden="true" /> 통제
-              <i className="legend-dot" aria-hidden="true" /> 출입구
+              <span className="legend-item"><i className="legend-route" aria-hidden="true" /> 실외 보행</span>
+              <span className="legend-item"><i className="legend-indoor" aria-hidden="true" /> 실내 개략</span>
+              <span className="legend-item"><i className="legend-elevator" aria-hidden="true" /> 수직 이동</span>
+              <span className="legend-item"><i className="legend-block" aria-hidden="true" /> 통제</span>
+              <span className="legend-item"><i className="legend-dot" aria-hidden="true" /> 출입구</span>
             </span>
           </div>
           {reportFeedback && (

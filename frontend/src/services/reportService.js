@@ -9,17 +9,34 @@ export class ReportApiError extends Error {
   }
 }
 
-function parseErrorDetail(body) {
-  if (!body || typeof body !== 'object') return { code: null, message: '' };
-  const detail = body.detail;
-  if (typeof detail === 'string') return { code: null, message: detail };
-  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+function parseErrorDetail(body, depth = 0) {
+  if (!body || typeof body !== 'object' || depth > 4) return { code: null, message: '' };
+  if (typeof body.detail === 'string') {
     return {
-      code: typeof detail.code === 'string' ? detail.code : null,
-      message: typeof detail.message === 'string' ? detail.message : '',
+      code: typeof body.code === 'string' ? body.code : null,
+      message: body.detail,
     };
   }
-  return { code: null, message: '' };
+  if (body.detail && typeof body.detail === 'object' && !Array.isArray(body.detail)) {
+    const nested = parseErrorDetail(body.detail, depth + 1);
+    return {
+      code:
+        nested.code ||
+        (typeof body.detail.code === 'string' ? body.detail.code : null) ||
+        (typeof body.code === 'string' ? body.code : null),
+      message:
+        nested.message ||
+        (typeof body.detail.message === 'string' ? body.detail.message : '') ||
+        (typeof body.message === 'string' ? body.message : ''),
+    };
+  }
+  if (body.error && typeof body.error === 'object' && !Array.isArray(body.error)) {
+    return parseErrorDetail(body.error, depth + 1);
+  }
+  return {
+    code: typeof body.code === 'string' ? body.code : null,
+    message: typeof body.message === 'string' ? body.message : '',
+  };
 }
 
 export async function fetchActiveBlocks(signal) {

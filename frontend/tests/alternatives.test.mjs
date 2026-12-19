@@ -4,9 +4,11 @@ import test from 'node:test';
 import {
   buildAlternativeComparePayload,
   buildStrictConditionsFromAlternativeRequest,
+  formatActiveRouteStairSummary,
   formatAlternativeStairBadge,
   hasAlternativeRequest,
   normalizeAlternativesResponse,
+  revalidateSelectedCandidate,
 } from '../src/alternatives.js';
 import { requestRouteAlternatives } from '../src/services/routeService.js';
 
@@ -199,4 +201,64 @@ test('requestRouteAlternatives posts entire alternative_request with compare_alt
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('formatActiveRouteStairSummary reports actual stair sections and unknown step counts honestly', () => {
+  assert.equal(
+    formatActiveRouteStairSummary(sampleOkRoute, {
+      kind: 'min_stairs',
+      label: '최소 계단 구간',
+      includes_stairs: true,
+    }),
+    '계단 1구간 포함 (단수 미확인)',
+  );
+  assert.equal(
+    formatActiveRouteStairSummary(
+      { ...sampleOkRoute, metrics: { ...sampleOkRoute.metrics, stairs_count: 14 } },
+      { kind: 'min_stairs', label: '최소 계단 구간', includes_stairs: true },
+    ),
+    '계단 1구간 포함 (14단)',
+  );
+  assert.equal(
+    formatActiveRouteStairSummary(
+      { ...sampleOkRoute, edges: [{ id: 'e1', condition: 'flat' }], metrics: { stair_sections: 0, stairs_count: 0 } },
+      null,
+    ),
+    null,
+  );
+});
+
+test('revalidateSelectedCandidate rejects strict_available or changed/blocked candidates without silently swapping', () => {
+  const candidate = {
+    kind: 'min_stairs',
+    label: '최소 계단 구간',
+    includes_stairs: true,
+    route: sampleOkRoute,
+  };
+
+  // Unchanged valid candidate passes
+  const okRes = revalidateSelectedCandidate(
+    candidate,
+    { kind: 'alternatives', alternatives: [candidate] },
+    { activeBlocks: [], excludedEdgeIds: [] },
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.candidate.kind, 'min_stairs');
+
+  // Newly available strict route does NOT silently swap
+  const strictRes = revalidateSelectedCandidate(
+    candidate,
+    { kind: 'strict_available', route: sampleOkRoute, alternatives: [] },
+  );
+  assert.equal(strictRes.ok, false);
+  assert.equal(strictRes.reason, 'strict_available');
+
+  // Newly blocked edge invalidates candidate and surfaces refreshed list
+  const blockedRes = revalidateSelectedCandidate(
+    candidate,
+    { kind: 'alternatives', alternatives: [candidate] },
+    { activeBlocks: [{ target_type: 'edge', target_id: 'e1', reason: '폐쇄' }] },
+  );
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.reason, 'changed');
 });

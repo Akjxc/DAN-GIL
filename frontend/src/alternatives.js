@@ -145,3 +145,118 @@ export function formatAlternativeStairBadge(candidate) {
   }
   return '계단 포함';
 }
+
+/**
+ * Format actual stair status for an active displayed route (especially after selecting an
+ * exception alternative) without inventing unknown step counts or claiming stair-free.
+ */
+export function formatActiveRouteStairSummary(route, activeAlternativeMeta = null) {
+  if (!route) return null;
+  const edgeStairCount = Array.isArray(route.edges)
+    ? route.edges.filter((edge) => edge?.condition === 'stair').length
+    : 0;
+  const stairSections = Number.isFinite(route?.metrics?.stair_sections)
+    ? route.metrics.stair_sections
+    : edgeStairCount;
+  const stairsCount =
+    Number.isFinite(route?.metrics?.stairs_count) && route.metrics.stairs_count > 0
+      ? route.metrics.stairs_count
+      : null;
+
+  if (stairSections > 0) {
+    const stepText = stairsCount != null ? `${stairsCount}단` : '단수 미확인';
+    return `계단 ${stairSections}구간 포함 (${stepText})`;
+  }
+  if (activeAlternativeMeta?.includes_stairs) {
+    return '계단 포함 (단수 미확인)';
+  }
+  if (activeAlternativeMeta?.label) {
+    return `${activeAlternativeMeta.label} (계단 없음)`;
+  }
+  return null;
+}
+
+export function getRouteSignature(route) {
+  if (!route || typeof route !== 'object') return '';
+  const edgeIds = Array.isArray(route.edges)
+    ? route.edges.map((edge) => edge?.id).filter(Boolean)
+    : [];
+  if (edgeIds.length > 0) return `edges:${edgeIds.join('|')}`;
+  const nodeIds = Array.isArray(route.nodes)
+    ? route.nodes.map((node) => node?.id).filter(Boolean)
+    : [];
+  return `nodes:${nodeIds.join('|')}`;
+}
+
+export function routeConflictsWithBlocksOrExclusions(
+  route,
+  { activeBlocks = [], excludedEdgeIds = [] } = {},
+) {
+  if (!route) return false;
+  const excludedSet = new Set(normalizeEdgeIds(excludedEdgeIds));
+  const routeEdges = Array.isArray(route.edges) ? route.edges : [];
+  const routeNodes = Array.isArray(route.nodes) ? route.nodes : [];
+
+  if (excludedSet.size > 0 && routeEdges.some((edge) => excludedSet.has(edge?.id))) {
+    return true;
+  }
+  for (const block of activeBlocks) {
+    if (!block) continue;
+    if (block.target_type === 'node' && routeNodes.some((n) => n?.id === block.target_id)) {
+      return true;
+    }
+    if (block.target_type === 'edge' && routeEdges.some((e) => e?.id === block.target_id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Revalidate a user-selected exception candidate against a freshly fetched comparison response
+ * and active blocks/exclusions. Never silently swaps to another route or strict route.
+ */
+export function revalidateSelectedCandidate(
+  candidate,
+  normalizedCompare,
+  { activeBlocks = [], excludedEdgeIds = [] } = {},
+) {
+  if (!candidate?.route || !normalizedCompare) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '선택한 예외 경로 후보를 확인할 수 없습니다. 다시 비교해 주세요.',
+      refreshedAlternatives: [],
+    };
+  }
+  if (normalizedCompare.kind === 'strict_available') {
+    return {
+      ok: false,
+      reason: 'strict_available',
+      message:
+        '계단 없는 경로를 다시 이용할 수 있습니다. 기존 예외 후보를 자동으로 바꾸지 않았으니 경로 찾기를 다시 눌러 확인해 주세요.',
+      refreshedAlternatives: [],
+    };
+  }
+  const desiredSig = getRouteSignature(candidate.route);
+  const matched = (normalizedCompare.alternatives || []).find(
+    (item) =>
+      item.kind === candidate.kind &&
+      getRouteSignature(item.route) === desiredSig &&
+      !routeConflictsWithBlocksOrExclusions(item.route, { activeBlocks, excludedEdgeIds }),
+  );
+  if (!matched) {
+    return {
+      ok: false,
+      reason: 'changed',
+      message:
+        '통제 또는 제외 조건이 변경되어 선택한 후보를 그대로 적용할 수 없습니다. 갱신된 후보를 확인한 뒤 다시 선택해 주세요.',
+      refreshedAlternatives: normalizedCompare.alternatives || [],
+    };
+  }
+  return {
+    ok: true,
+    candidate: matched,
+    refreshedAlternatives: normalizedCompare.alternatives || [],
+  };
+}

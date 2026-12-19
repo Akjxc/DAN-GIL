@@ -72,16 +72,23 @@ export function resolveSnapFromDrag({
 export function getSheetHeightPx(
   snap,
   viewportHeight = 800,
-  { isLandscape = false, keyboardOpen = false, hasTopSlot = false } = {},
+  {
+    isLandscape = false,
+    keyboardOpen = false,
+    hasTopSlot = false,
+    topSlotExtraPx = 0,
+  } = {},
 ) {
   const safeSnap = normalizeSnap(snap);
   const vh = Math.max(240, Number.isFinite(viewportHeight) ? viewportHeight : 800);
   const topClearance = 72;
   const maxAllowed = Math.max(180, vh - topClearance);
+  const extraSlotPx =
+    Number.isFinite(topSlotExtraPx) && topSlotExtraPx > 0 ? Math.round(topSlotExtraPx) : 0;
 
   if (keyboardOpen) {
     if (safeSnap === 'collapsed') {
-      return Math.min(maxAllowed, isLandscape ? 88 : 104);
+      return Math.min(maxAllowed, (isLandscape ? 88 : 104) + extraSlotPx);
     }
     // Keep sheet tall enough for chat messages + input without exceeding visualViewport
     return Math.round(Math.min(maxAllowed, Math.max(200, vh * 0.84)));
@@ -89,7 +96,8 @@ export function getSheetHeightPx(
 
   if (safeSnap === 'collapsed') {
     const base = isLandscape ? 82 : 104;
-    return Math.min(maxAllowed, hasTopSlot ? base + 44 : base);
+    const withSlot = hasTopSlot ? base + 44 + extraSlotPx : base;
+    return Math.min(maxAllowed, withSlot);
   }
   if (safeSnap === 'expanded') {
     return Math.round(Math.min(maxAllowed, vh * (isLandscape ? 0.84 : 0.82)));

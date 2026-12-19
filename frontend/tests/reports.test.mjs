@@ -282,7 +282,45 @@ test('fetchActiveBlocks uses no-store cache and surfaces 503 cleanly', async () 
       () => fetchActiveBlocks(),
       (err) => err instanceof ReportApiError && err.status === 503 && err.code === 'reports_unavailable',
     );
+
+    // Nested 503 detail object is also parsed cleanly
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          detail: {
+            detail: {
+              code: 'reports_unavailable',
+              message: '중첩 오류: 실시간 통제 저장소를 확인할 수 없습니다.',
+            },
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } },
+      );
+
+    await assert.rejects(
+      () => fetchActiveBlocks(),
+      (err) =>
+        err instanceof ReportApiError &&
+        err.status === 503 &&
+        err.code === 'reports_unavailable' &&
+        err.message.includes('실시간 통제 저장소'),
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('findRelevantNewBlocks detects a brand-new report ID for the same target and reason', () => {
+  const route = {
+    nodes: [{ id: 'engineering1Elevator' }],
+    edges: [],
+  };
+  const handled = new Set(['rep-1', blockKey(ELEVATOR_REPORT)]);
+  const replacementReport = {
+    ...ELEVATOR_REPORT,
+    id: 'rep-2-new',
+  };
+  const relevant = findRelevantNewBlocks([replacementReport], route, handled, NOW);
+  assert.equal(relevant.length, 1);
+  assert.equal(relevant[0].id, 'rep-2-new');
 });

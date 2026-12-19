@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 
-import { formatAlternativeStairBadge, hasAlternativeRequest } from '../alternatives';
+import {
+  formatActiveRouteStairSummary,
+  formatAlternativeStairBadge,
+  hasAlternativeRequest,
+} from '../alternatives';
 import { formatDurationLabel, formatIndoorRatioPercent } from '../briefing';
 import { allEdgeNames, allNodesById, links } from '../campusGraph';
 import {
@@ -85,8 +89,16 @@ export default function RoutePanel({
   onSelectAlternative,
 }) {
   const chatInputRef = useRef(null);
+  const tabRefs = useRef({});
+  const tabSwitchSourceRef = useRef('click');
 
   useEffect(() => {
+    const source = tabSwitchSourceRef.current;
+    tabSwitchSourceRef.current = 'click';
+    if (source === 'keyboard') {
+      tabRefs.current[panelMode]?.focus();
+      return;
+    }
     if (panelMode === 'chatbot') {
       chatInputRef.current?.focus();
     }
@@ -96,9 +108,14 @@ export default function RoutePanel({
   const endName = routeNames[end]?.name || end;
   const activeMode = modes.find((m) => m.id === mode);
 
-  const stairCount = route ? route.edges.filter((e) => e.condition === 'stair').length : 0;
+  const stairCount = route
+    ? Number.isFinite(route?.metrics?.stair_sections)
+      ? route.metrics.stair_sections
+      : route.edges.filter((e) => e.condition === 'stair').length
+    : 0;
   const slopeCount = route ? route.edges.filter((e) => e.condition === 'slope').length : 0;
   const elevatorCount = route ? route.edges.filter((e) => e.condition === 'elevator').length : 0;
+  const activeStairSummary = formatActiveRouteStairSummary(route, activeAlternativeMeta);
   const briefingLines = route?.briefing?.lines || [];
   const briefingSource = route?.briefing?.source || null;
   const routeDistanceM = Number.isFinite(route?.metrics?.distance_m)
@@ -252,9 +269,15 @@ export default function RoutePanel({
   const notices = (
     <>
       {route && (
-        <div className="schedule-status" role="status">
-          {scheduleStatusMessage(summarizeScheduleStatus(route.edges))}
-        </div>
+        <section className="sidebar-card schedule-status-card" role="status" aria-label="시간대별 통제">
+          <div className="schedule-status-head">
+            <span className="schedule-status-icon" aria-hidden="true">◷</span>
+            <strong>시간대별 통제</strong>
+          </div>
+          <p className="schedule-status">
+            {scheduleStatusMessage(summarizeScheduleStatus(route.edges))}
+          </p>
+        </section>
       )}
       {reportsUnavailable && (
         <div
@@ -319,17 +342,25 @@ export default function RoutePanel({
         ].map(([id, label, icon]) => (
           <button
             key={id}
+            ref={(el) => {
+              if (el) tabRefs.current[id] = el;
+              else delete tabRefs.current[id];
+            }}
             type="button"
             id={'tab-' + id}
             role="tab"
             aria-selected={panelMode === id}
             aria-controls={'panel-' + id}
             tabIndex={panelMode === id ? 0 : -1}
-            onClick={() => setPanelMode(id)}
+            onClick={() => {
+              tabSwitchSourceRef.current = 'click';
+              setPanelMode(id);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
                 e.preventDefault();
                 const next = id === 'manual' ? 'chatbot' : 'manual';
+                tabSwitchSourceRef.current = 'keyboard';
                 setPanelMode(next);
               }
             }}
@@ -383,7 +414,7 @@ export default function RoutePanel({
                 <span className="summary-text">
                   {startName} → {endName}
                 </span>
-                <span className="summary-edit-hint">{editingRoute ? '접기' : '편집'}</span>
+                {editingRoute && <span className="summary-edit-hint">접기</span>}
               </button>
               <button
                 type="button"
@@ -397,21 +428,40 @@ export default function RoutePanel({
             </div>
             {!editingRoute && (
               <div className="active-condition-row">
-                <button
-                  type="button"
-                  className="condition-chip active"
-                  onClick={() => setEditingRoute(true)}
-                >
-                  <span aria-hidden="true">✦</span>
-                  <span>
-                    {activeMode?.name}
-                    {mode === 'accessible'
-                      ? ' (계단 엄격 제외)'
-                      : mode === 'indoor' && indoorAvoidStairs
-                        ? ' (계단 제외)'
-                        : ''}
-                  </span>
-                </button>
+                {activeStairSummary ? (
+                  <>
+                    <button
+                      type="button"
+                      className={`condition-chip active${stairCount > 0 || activeAlternativeMeta?.includes_stairs ? ' is-exception' : ''}`}
+                      data-testid="active-stair-condition-chip"
+                      onClick={() => setEditingRoute(true)}
+                    >
+                      <span aria-hidden="true">⚠</span>
+                      <span>{activeStairSummary}</span>
+                    </button>
+                    {(mode === 'accessible' || (mode === 'indoor' && indoorAvoidStairs)) && (
+                      <span className="condition-retry-note" data-testid="strict-retry-note">
+                        재탐색 기준: 계단 제외 유지
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="condition-chip active"
+                    onClick={() => setEditingRoute(true)}
+                  >
+                    <span aria-hidden="true">✦</span>
+                    <span>
+                      {activeMode?.name}
+                      {mode === 'accessible'
+                        ? ' (계단 엄격 제외)'
+                        : mode === 'indoor' && indoorAvoidStairs
+                          ? ' (계단 제외)'
+                          : ''}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -599,21 +649,20 @@ export default function RoutePanel({
               <div className="card-header">
                 <span className="card-icon primary" aria-hidden="true">✦</span>
                 <strong>{start === end ? '같은 장소입니다' : '경로 브리핑'}</strong>
-                <span className="card-badge">
+                <span
+                  className={`card-badge${stairCount > 0 || activeAlternativeMeta?.includes_stairs ? ' is-warning' : ''}`}
+                >
                   {modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta)}
                 </span>
               </div>
-              <div className="journey-endpoints">
-                <p>
-                  <span className="letter">A</span>
-                  <span>{startName}</span>
-                </p>
-                <div className="journey-connector" aria-hidden="true" />
-                <p>
-                  <span className="letter B">B</span>
-                  <span>{endName}</span>
-                </p>
-              </div>
+              {start === end && (
+                <div className="journey-endpoints">
+                  <p>
+                    <span className="letter">A</span>
+                    <span>{startName}</span>
+                  </p>
+                </div>
+              )}
               {briefingLines.length > 0 && (
                 <ul
                   className="briefing-lines"
@@ -627,43 +676,47 @@ export default function RoutePanel({
               )}
               <div className="route-stats">
                 {routeDistanceM != null && (
-                  <span>
+                  <span className="route-stat-item">
                     거리 <b>약 {Math.round(routeDistanceM)}m</b>
                   </span>
                 )}
                 {indoorRatioLabel && (
-                  <span>
+                  <span className="route-stat-item">
                     실내 <b>{indoorRatioLabel}</b>
                   </span>
                 )}
                 {durationLabel && (
-                  <span>
+                  <span className="route-stat-item">
                     소요 <b>{durationLabel}</b>
                   </span>
                 )}
                 {Number.isFinite(route.outdoor_distance_m) && (
-                  <span>
+                  <span className="route-stat-item">
                     실외 <b>약 {Math.round(route.outdoor_distance_m)}m</b>
                   </span>
                 )}
-                <span>
+                <span className={`route-stat-item${stairCount > 0 ? ' is-stair-warning' : ''}`}>
                   계단{' '}
                   <b>
                     {stairCount}구간
-                    {stairsStepCount != null ? ` (${stairsStepCount}단)` : ''}
+                    {stairCount > 0
+                      ? stairsStepCount != null
+                        ? ` (${stairsStepCount}단)`
+                        : ' (단수 미확인)'
+                      : ''}
                   </b>
                 </span>
                 {slopeCount > 0 && (
-                  <span>
+                  <span className="route-stat-item">
                     경사 <b>{slopeCount}구간</b>
                   </span>
                 )}
                 {elevatorCount > 0 && (
-                  <span>
+                  <span className="route-stat-item">
                     <b>엘리베이터 이용</b>
                   </span>
                 )}
-                <span>
+                <span className="route-stat-item">
                   이동 <b>{route.edges.length}구간</b>
                 </span>
               </div>
@@ -685,6 +738,7 @@ export default function RoutePanel({
             <div className="chat-route-banner">
               <span className="chat-route-text">
                 지도 경로: {startName} → {endName}
+                {activeStairSummary ? ` · ${activeStairSummary}` : ''}
               </span>
               <button
                 type="button"

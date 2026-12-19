@@ -188,6 +188,16 @@ export function resolveChatRouteConditions(routeResult, fallback = {}) {
   const start = routeResult?.nodes?.[0]?.id || fallback.start;
   const end = routeResult?.nodes?.at(-1)?.id || fallback.end;
   const metric = routeResult?.metric;
+  const hasStair = Array.isArray(routeResult?.edges)
+    ? routeResult.edges.some((edge) => edge?.condition === 'stair')
+    : false;
+  const explicitExcludeConditions = Array.isArray(routeResult?.exclude_conditions)
+    ? routeResult.exclude_conditions
+    : null;
+  const explicitAvoidStairs =
+    explicitExcludeConditions !== null
+      ? explicitExcludeConditions.includes('stair')
+      : null;
 
   let mode = fallback.mode || 'accessible';
   let indoorAvoidStairs = Boolean(fallback.indoorAvoidStairs);
@@ -199,18 +209,41 @@ export function resolveChatRouteConditions(routeResult, fallback = {}) {
     avoid = false;
   } else if (metric === 'indoor_priority') {
     mode = 'indoor';
-    const hasStair = Array.isArray(routeResult?.edges)
-      ? routeResult.edges.some((edge) => edge?.condition === 'stair')
-      : false;
-    indoorAvoidStairs = hasStair ? false : Boolean(fallback.indoorAvoidStairs);
+    if (explicitAvoidStairs !== null) {
+      indoorAvoidStairs = explicitAvoidStairs;
+    } else {
+      indoorAvoidStairs = hasStair ? false : Boolean(fallback.indoorAvoidStairs);
+    }
     avoid = indoorAvoidStairs;
   } else if (metric === 'cost') {
-    mode = 'accessible';
-    indoorAvoidStairs = false;
-    avoid = true;
+    if (explicitAvoidStairs !== null) {
+      mode = explicitAvoidStairs ? 'accessible' : 'shortest';
+      indoorAvoidStairs = false;
+      avoid = explicitAvoidStairs;
+    } else if (
+      hasStair ||
+      routeResult?.allow_exceptions === true ||
+      Boolean(routeResult?.exception_notice)
+    ) {
+      // Do not assume every cost route is stair-free; preserve explicit strict retry
+      // only when caller was already using strict stair exclusion.
+      if (fallback.mode === 'accessible' || fallback.avoid === true) {
+        mode = fallback.mode === 'indoor' ? 'indoor' : 'accessible';
+        indoorAvoidStairs = mode === 'indoor' ? Boolean(fallback.indoorAvoidStairs) : false;
+        avoid = true;
+      } else {
+        mode = 'shortest';
+        indoorAvoidStairs = false;
+        avoid = false;
+      }
+    } else {
+      mode = 'accessible';
+      indoorAvoidStairs = false;
+      avoid = true;
+    }
   }
 
-  return buildRouteConditionsSnapshot({
+  const snapshot = buildRouteConditionsSnapshot({
     start,
     end,
     mode,
@@ -219,6 +252,9 @@ export function resolveChatRouteConditions(routeResult, fallback = {}) {
     departure: fallback.departure ?? '',
     departureAt: fallback.departureAt,
   });
+  // The manual form has no unrestricted cost option. Keep the chat metric for reroutes.
+  if (metric === 'cost' && mode === 'shortest') snapshot.retryMode = 'cost';
+  return snapshot;
 }
 
 export function isStaleRevision(capturedRevision, currentRevision) {

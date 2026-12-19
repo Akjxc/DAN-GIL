@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   clampDragHeightPx,
   cycleSnap,
@@ -24,13 +24,44 @@ export default function BottomSheet({
   const safeSnap = normalizeSnap(snap);
   const hasTopSlot = Boolean(topSlot);
   const [dragHeightPx, setDragHeightPx] = useState(null);
+  const [measuredHeaderPx, setMeasuredHeaderPx] = useState(0);
   const dragRef = useRef(null);
+  const headerRef = useRef(null);
 
-  const targetHeightPx = getSheetHeightPx(safeSnap, viewportHeight, {
+  useLayoutEffect(() => {
+    if (!isMobile || !headerRef.current) {
+      setMeasuredHeaderPx(0);
+      return undefined;
+    }
+    const el = headerRef.current;
+    const measure = () => {
+      const next = Math.ceil(el.scrollHeight || el.getBoundingClientRect().height || 0);
+      setMeasuredHeaderPx((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [isMobile, hasTopSlot, isLandscape, viewportHeight]);
+
+  const topSlotExtraPx =
+    hasTopSlot && measuredHeaderPx > 0
+      ? Math.max(0, measuredHeaderPx - (isLandscape ? 82 : 104) - 44 + 8)
+      : 0;
+  const baseTargetHeightPx = getSheetHeightPx(safeSnap, viewportHeight, {
     isLandscape,
     keyboardOpen,
     hasTopSlot,
+    topSlotExtraPx,
   });
+  const maxAllowedPx = Math.max(180, (Number.isFinite(viewportHeight) ? viewportHeight : 800) - (isLandscape ? 58 : 72));
+  const targetHeightPx =
+    safeSnap === 'collapsed' && measuredHeaderPx > 0
+      ? Math.min(maxAllowedPx, Math.max(baseTargetHeightPx, measuredHeaderPx + 8))
+      : baseTargetHeightPx;
   const activeHeightPx = dragHeightPx ?? targetHeightPx;
   const isDragging = dragHeightPx !== null;
 
@@ -133,6 +164,7 @@ export default function BottomSheet({
     >
       {isMobile && (
         <div
+          ref={headerRef}
           className="bottom-sheet-header"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}

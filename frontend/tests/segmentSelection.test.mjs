@@ -154,3 +154,43 @@ test('isStaleRevision identifies superseded responses', () => {
   assert.equal(isStaleRevision(3, 3), false);
   assert.equal(isStaleRevision(2, 3), true);
 });
+
+test('resolveChatRouteConditions does not assume every cost route is stair-free and preserves explicit strict retry', () => {
+  // Cost route with stairs and non-strict fallback must NOT be treated as stair-free
+  const costWithStairs = resolveChatRouteConditions(
+    {
+      metric: 'cost',
+      nodes: [{ id: 'bearStatue' }, { id: 'libraryEntranceF3' }],
+      edges: [{ id: 'eStair', condition: 'stair' }],
+    },
+    { mode: 'shortest', avoid: false },
+  );
+  assert.equal(costWithStairs.mode, 'shortest');
+  assert.equal(costWithStairs.avoid, false);
+  assert.equal(costWithStairs.retryMode, 'cost');
+
+  // Cost route with stairs when fallback was explicitly strict preserves strict retry filter
+  const costWithStairsStrictFallback = resolveChatRouteConditions(
+    {
+      metric: 'cost',
+      nodes: [{ id: 'bearStatue' }, { id: 'libraryEntranceF3' }],
+      edges: [{ id: 'eStair', condition: 'stair' }],
+    },
+    { mode: 'accessible', avoid: true },
+  );
+  assert.equal(costWithStairsStrictFallback.mode, 'accessible');
+  assert.equal(costWithStairsStrictFallback.avoid, true);
+
+  // Explicit exclude_conditions: [] overrides stair-free assumption
+  const costExplicitNoExclude = resolveChatRouteConditions(
+    {
+      metric: 'cost',
+      exclude_conditions: [],
+      nodes: [{ id: 'a' }, { id: 'b' }],
+      edges: [{ id: 'e1', condition: 'flat' }],
+    },
+    { mode: 'accessible', avoid: true },
+  );
+  assert.equal(costExplicitNoExclude.mode, 'shortest');
+  assert.equal(costExplicitNoExclude.avoid, false);
+});
