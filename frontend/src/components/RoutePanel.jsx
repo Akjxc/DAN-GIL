@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { currentKstTime } from '../schedule';
 
 import {
   formatActiveRouteStairSummary,
@@ -316,6 +317,13 @@ export default function RoutePanel({
 
   return (
     <aside className="search-panel">
+      <div className="dangil-brand" aria-label="단길, 단국대학교 캠퍼스 길찾기">
+        <img src="/icons/dangil-d-large.png" width="48" height="48" alt="" />
+        <div className="dangil-brand-copy">
+          <strong>DAN<span>GIL</span><small>단길</small></strong>
+          <p>단국대학교 캠퍼스를 잇는 길</p>
+        </div>
+      </div>
       <div className="panel-tabs" role="tablist" aria-label="길찾기 입력 방식">
         {[
           [
@@ -371,8 +379,8 @@ export default function RoutePanel({
 
       <div className="departure-time">
         <label htmlFor="departure">출발 시각 (KST)</label>
-        <button type="button" onClick={() => onDepartureChange('')} disabled={!departure}>
-          {departure ? '현재 시각으로 초기화' : '지금 출발'}
+        <button type="button" onClick={() => onDepartureChange(currentKstTime())}>
+          지금 출발
         </button>
         <input id="departure" type="time" value={departure}
           onChange={event => onDepartureChange(event.target.value)} />
