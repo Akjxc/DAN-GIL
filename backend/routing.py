@@ -81,17 +81,58 @@ def base_edge_cost(graph, u, v, edge):
 
 
 BUILDING_ALIASES = {
-    "softwareMedia": ["소미관", "소프트웨어관", "소프트웨어ICT관", "미디어관", "미디어센터", "소프트웨어/미디어관"],
-    "engineering1": ["제1공학관", "1공학관"],
-    "engineering2": ["제2공학관", "2공학관"],
-    "engineering3": ["제3공학관", "3공학관"],
-    "library": ["도서관", "퇴계기념중앙도서관", "중앙도서관"],
-    "social": ["사회과학관", "사과관"],
-    "humanity": ["인문관"], "business": ["상경관"],
-    "education": ["사범관"], "hyeDang": ["혜당관", "학생회관"],
-    "lawGraduate": ["법학관", "대학원동", "법학관/대학원동"],
-    "beomJung": ["범정관"], "international": ["국제관"],
+    "softwareMedia": ["소미관", "소프트웨어관", "소프트웨어ICT관", "미디어관", "미디어센터", "소프트웨어/미디어관",
+                      "소웨관", "소웨", "소프트관", "소프트웨어", "소프트웨어미디어관", "소프트웨어ict", "ict관"],
+    "engineering1": ["제1공학관", "1공학관", "1공", "제1공", "일공", "일공학관"],
+    "engineering2": ["제2공학관", "2공학관", "2공", "제2공", "이공", "이공학관"],
+    "engineering3": ["제3공학관", "3공학관", "3공", "제3공", "삼공", "삼공학관"],
+    "library": ["도서관", "퇴계기념중앙도서관", "중앙도서관", "중도", "퇴계도서관"],
+    "social": ["사회과학관", "사과관", "사과대", "사회관"],
+    "humanity": ["인문관", "인문대"], "business": ["상경관", "상경대"],
+    "education": ["사범관", "사범대"], "hyeDang": ["혜당관", "학생회관", "혜당"],
+    "lawGraduate": ["법학관", "대학원동", "법학관/대학원동", "법대", "대학원"],
+    "beomJung": ["범정관", "범정"], "international": ["국제관", "국제대"],
 }
+
+ELEVATOR_TERMS = ("엘리베이터", "엘레베이터", "에레베이터", "엘리베타", "엘베", "승강기")
+
+
+def _compact(value):
+    return re.sub(r"\s+", "", value).casefold()
+
+
+def _guard(alias):
+    return r"(?<!\d)" if alias[:1].isdigit() else ""
+
+
+def _alias_in(alias, text):
+    """Alias match; digit-leading aliases (1공) must not follow another digit (11공)."""
+    alias = _compact(alias)
+    return re.search(_guard(alias) + re.escape(alias), text) is not None
+
+
+def _alias_pattern():
+    pairs = {}
+    for bid, aliases in BUILDING_ALIASES.items():
+        for alias in [bid, *aliases]:
+            pairs.setdefault(_compact(alias), bid)
+    parts = [_guard(a) + re.escape(a)
+             for a in sorted(pairs, key=len, reverse=True)]
+    return re.compile("|".join(parts)), pairs
+
+
+_ALIAS_RE, _ALIAS_TO_BUILDING = _alias_pattern()
+_ELEVATOR_RE = re.compile("|".join(sorted(map(re.escape, ELEVATOR_TERMS), key=len, reverse=True)))
+
+
+def canonicalize_place_text(value: str) -> str:
+    """Deterministic form: no spaces, casefolded, elevator synonyms and building aliases unified.
+
+    Buildings become a ``[buildingId]`` marker so different buildings never collide.
+    """
+    text = _compact(value).replace("통로", "복도")
+    text = _ELEVATOR_RE.sub("엘리베이터", text)
+    return _ALIAS_RE.sub(lambda m: f"[{_ALIAS_TO_BUILDING[m.group(0)]}]", text)
 
 
 def find_distance_route(graph, start, end):
@@ -179,11 +220,12 @@ def search_places(query, graph=None, *, endpoints_only=False):
         if floor_match.group(1):
             floor = -abs(floor)
     kind = next((value for word, value in [
-        ("엘리베이터", "elevator"), ("엘베", "elevator"), ("계단", "stair"),
+        ("엘리베이터", "elevator"), ("엘베", "elevator"), ("엘레베이터", "elevator"),
+        ("에레베이터", "elevator"), ("승강기", "elevator"), ("엘리베타", "elevator"), ("계단", "stair"),
         ("복도", "hall"), ("출입구", "entrance"), ("입구", "entrance"),
     ] if word in text), None)
     hits = [(len(normalize(alias)), bid) for bid, aliases in BUILDING_ALIASES.items()
-            for alias in [bid, *aliases] if normalize(alias) in text]
+            for alias in [bid, *aliases] if _alias_in(alias, text)]
     longest = max((length for length, _ in hits), default=0)
     buildings = {bid for length, bid in hits if length == longest}
     if not buildings and text.startswith("공학관"):

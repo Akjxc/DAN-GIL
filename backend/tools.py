@@ -82,6 +82,8 @@ class RouteResult(StrictModel):
     metrics: RouteMetrics | None = None
     reports_available: bool = False
     status: Literal["ok", "no_route", "invalid_request"]
+    exclude_conditions: list[Condition] = Field(default_factory=list)
+    exclude_kinds: list[EdgeKind] = Field(default_factory=list)
     nodes: list[Place] = Field(default_factory=list, max_length=1000)
     edges: list[RouteEdge] = Field(default_factory=list, max_length=1000)
     metric: Literal["hops", "distance", "time", "cost", "indoor_priority"] = "hops"
@@ -121,11 +123,14 @@ class ReportCandidate(ReportRequest):
 
 def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: list[str]):
     """Only the graph supplies IDs. Route context ranks choices without hiding ambiguity."""
-    from backend.routing import load_graph, search_places
+    from backend.routing import canonicalize_place_text, load_graph, search_places
 
     text = re.sub(r"\s+", "", message)
     query = re.sub(r"\s+", "", args.query)
-    if query not in text or re.search(
+    canonical_query = canonicalize_place_text(query)
+    # Digit-leading queries (1공) must not match inside longer numbers (11공).
+    raw_grounded = re.search((r"(?<!\d)" if query[:1].isdigit() else "") + re.escape(query), text) is not None
+    if not (raw_grounded or (canonical_query and canonical_query in canonicalize_place_text(text))) or re.search(
         r"[?？]|취소|아니|않|아냐|열렸|풀렸|해제|정상|복구|빼줘|제외|피해|맞아|인가|일까|나요|는지|니[.!]*$", text
     ):
         return []
@@ -135,7 +140,6 @@ def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: lis
         return []
     graph = load_graph()
     route = set(route_edge_ids)
-    query = re.sub(r"(?<!\d)1공(?!학관)", "1공학관", query)
     if query.isascii() and query not in graph:
         return []
     if query in {"이구간", "이길", "여기"}:
@@ -267,6 +271,8 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
             message += " " + UNVERIFIED
         result = {"status": "no_route", "metric": metric, "message": message,
                 "reports_available": reports_available,
+                "exclude_conditions": list(dict.fromkeys(excluded_conditions)),
+                "exclude_kinds": list(dict.fromkeys(excluded_kinds)),
                 "nodes": [], "edges": [], "bypassed_reasons": affected_reasons(graph, blocks, solve, no_route=True)}
         if "stair" in excluded_conditions and not arguments.get("allow_exceptions") and metric != "distance":
             if arguments.get("compare_alternatives") is True:
@@ -328,6 +334,8 @@ def _route_result(module, graph, path, local, metric, excluded_kinds, excluded_c
     metrics = route_metrics(edges)
     return {
         "status": "ok", "metric": metric, "bypassed_reasons": reasons,
+        "exclude_conditions": list(dict.fromkeys(excluded_conditions)),
+        "exclude_kinds": list(dict.fromkeys(excluded_kinds)),
         "reports_available": reports_available,
         **({} if reports_available else {"message": UNVERIFIED}),
         "total_cost": sum(

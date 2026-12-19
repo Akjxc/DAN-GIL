@@ -40,6 +40,7 @@ import {
 import {
   buildRouteConditionsSnapshot,
   countSegmentSelectedEdges,
+  describeAppliedRouteConditions,
   describeSegmentLabel,
   getSegmentEdgeOptions,
   isSegmentSelected,
@@ -1539,6 +1540,21 @@ export default function CampusExperience() {
   const startLabel = routeNames[start]?.name || start;
   const endLabel = routeNames[end]?.name || end;
   const activeModeObj = MODES.find((m) => m.id === mode);
+  const appliedConditions = useMemo(
+    () =>
+      describeAppliedRouteConditions(route, {
+        mode,
+        avoid,
+        activeAlternativeMeta,
+        appliedExcludedIds,
+        departure,
+      }),
+    [route, mode, avoid, activeAlternativeMeta, appliedExcludedIds, departure],
+  );
+  const mapConditionChips = [
+    ...appliedConditions.routeChips,
+    ...appliedConditions.contextChips,
+  ];
 
   const exclusionBarNode = showExclusionBar ? (
     <div
@@ -1749,6 +1765,7 @@ export default function CampusExperience() {
               activeAlternativeMeta,
               onCompareAlternatives: handleCompareAlternatives,
               onSelectAlternative: handleSelectAlternative,
+              appliedExcludedIds,
             }}
             onDepartureChange={(value) => choose(setDeparture, value)}
             onStartChange={(value) => {
@@ -1781,6 +1798,27 @@ export default function CampusExperience() {
               <span>단국대학교 죽전캠퍼스</span>
               <span className="map-kind">{live ? '카카오맵' : '좌표 기반 캠퍼스맵'}</span>
             </div>
+            {searched && route && mapConditionChips.length > 0 && (
+              <div
+                className="map-active-conditions"
+                data-testid="map-active-conditions"
+                aria-label="현재 경로 적용 조건"
+              >
+                <span className="active-conditions-label">적용 조건</span>
+                <div className="active-conditions-chips">
+                  {mapConditionChips.map((chip) => (
+                    <span
+                      key={chip.key}
+                      className="applied-condition-chip"
+                      data-tone={chip.tone}
+                      title={chip.label}
+                    >
+                      {chip.label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="map-toolbar-actions">
               <button
                 type="button"

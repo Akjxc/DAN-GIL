@@ -11,11 +11,12 @@ import httpx
 from google.genai import types
 from google.genai import errors
 
-from backend.agent import AgentUnavailable, ChatRequest, RouteAgent, run_chat
+from backend.agent import SYSTEM_INSTRUCTION, AgentUnavailable, ChatRequest, RouteAgent, run_chat
 from backend.graph import load_graph
 from backend.main import app, routes
 from backend.restrictions import known_edge_ids
-from backend.tools import FindRouteArgs, ToolExecutor
+from backend.routing import canonicalize_place_text, search_places
+from backend.tools import FindRouteArgs, ProposeReportArgs, ToolExecutor, report_candidates
 
 
 PLACES = [{"id": "start", "name": "출발지"}, {"id": "end", "name": "목적지"}]
@@ -406,6 +407,91 @@ class ReportIntentTests(unittest.TestCase):
         self.assertEqual(response.status_code, 504)
         self.assertEqual(response.json()["detail"]["code"], "ai_timeout")
 
+
+class AliasAndContractTests(unittest.TestCase):
+    def ids(self, query):
+        return {p["id"] for p in search_places(query)["matches"]}
+
+    def test_search_places_aliases_and_typos(self):
+        for query, building in [("소웨관", "softwareMedia"), ("3공", "engineering3"), ("2공", "engineering2"),
+                                ("중도", "library"), ("혜당", "hyeDang")]:
+            with self.subTest(query=query):
+                places = search_places(query)["matches"]
+                self.assertTrue(places)
+                self.assertEqual({p["building_id"] for p in places}, {building})
+        for query, expected in [("소웨관 엘리베이터", "softwareMediaElevator"), ("소웨관 엘레베이터", "softwareMediaElevator"),
+                                ("3공 엘리베이터", "engineering3Elevator"), ("3공 엘레베이터", "engineering3Elevator"),
+                                ("2공 승강기", "engineering2Elevator")]:
+            with self.subTest(query=query):
+                self.assertIn(expected, self.ids(query))
+        self.assertEqual(self.ids("11공"), set())
+        self.assertEqual(self.ids("11공 엘리베이터"), set())
+        self.assertEqual({p["building_id"] for p in search_places("공학관")["matches"]} & {"hyeDang"}, set())
+        self.assertEqual(self.ids("역학관 엘리베이터"), set())
+
+    def test_canonical_tokens_match_between_aliases(self):
+        for a, b in [("소웨관", "소프트웨어ICT관"), ("3공", "제3공학관"), ("1공", "제1공학관")]:
+            self.assertEqual(canonicalize_place_text(a), canonicalize_place_text(b))
+        self.assertNotEqual(canonicalize_place_text("1공"), canonicalize_place_text("2공"))
+        self.assertNotEqual(canonicalize_place_text("11공"), canonicalize_place_text("1공"))
+        self.assertEqual(canonicalize_place_text("엘레베이터"), canonicalize_place_text("승강기"))
+
+    def test_report_candidates_with_aliases(self):
+        for message, queries, expected in [
+            ("3공 엘레베이터 고장났어", ["3공 엘레베이터", "제3공학관 엘리베이터"], "engineering3Elevator"),
+            ("소웨관 엘레베이터 고장났어", ["소웨관 엘레베이터", "소프트웨어ICT관 엘리베이터"], "softwareMediaElevator"),
+            ("1공 승강기 고장났어", ["1공 승강기"], "engineering1Elevator"),
+        ]:
+            for query in queries:
+                with self.subTest(message=message, query=query), patch("backend.tools.get_store"):
+                    candidates = report_candidates(message, ProposeReportArgs(query=query, reason="고장"), [])
+                    self.assertEqual([c.target_id for c in candidates], [expected])
+        candidates = report_candidates("3공 1층 통로 막혔어", ProposeReportArgs(query="3공 1층 통로", reason="폐쇄"), [])
+        self.assertGreater(len(candidates), 1)
+        self.assertEqual(candidates[0].target_id, "engineering3F1Hall")
+
+    def test_report_candidates_stay_grounded(self):
+        for message, query, reason in [
+            ("여기 막혔어", "제1공학관 4층 복도", "폐쇄"),
+            ("1공 엘리베이터 고장났어", "1공", "고장"),
+            ("11공 엘리베이터 고장났어", "1공 엘리베이터", "고장"),
+        ]:
+            with self.subTest(message=message):
+                self.assertEqual(report_candidates(message, ProposeReportArgs(query=query, reason=reason), []), [])
+
+    def test_system_instruction_resets_conditions(self):
+        self.assertNotIn("이전 대화의 필수 조건도 유지한다", SYSTEM_INSTRUCTION)
+        self.assertIn("새 경로 요청이면 이전 경로 검색 조건(exclude_conditions, exclude_kinds, metric)을 반드시 초기화", SYSTEM_INSTRUCTION)
+        self.assertIn("현재 발화에 명시된 조건만 적용", SYSTEM_INSTRUCTION)
+        self.assertIn("직전 어시스턴트 응답이 출입구 선택, 출발지·목적지 누락", SYSTEM_INSTRUCTION)
+
+    def test_route_result_reports_applied_exclusions(self):
+        client = TestClient(app)
+        for body, conditions, kinds, status in [
+            (dict(exclude_conditions=["stair", "stair"], exclude_kinds=["outdoorPath"]), ["stair"], ["outdoorPath"], None),
+            (dict(metric="cost", exclude_conditions=[]), [], [], "ok"),
+            (dict(exclude_kinds=["indoorPath", "outdoorPath"]), [], ["indoorPath", "outdoorPath"], "no_route"),
+        ]:
+            with self.subTest(body=body), patch("backend.tools.get_store") as store:
+                store.return_value.active.return_value = []
+                result = client.post("/api/routes", json=dict(start_node_id="dentalJc", end_node_id="bearStatue", **body))
+                result = result.raise_for_status().json()
+                self.assertEqual((result["exclude_conditions"], result["exclude_kinds"]), (conditions, kinds))
+                if status:
+                    self.assertEqual(result["status"], status)
+
+    def test_chat_route_includes_exclusions(self):
+        route = dict(start_node_id="dentalJc", end_node_id="bearStatue", metric="cost", exclude_conditions=[])
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test", "GEMINI_MODEL": "fake"}, clear=True), \
+                patch("backend.agent.genai.Client") as sdk, patch("backend.tools.get_store") as store:
+            store.return_value.active.return_value = []
+            sdk.return_value.__enter__.return_value.models.generate_content.side_effect = [
+                calls_response(("search_places", {"query": "치과대학 방면"}), ("search_places", {"query": "곰상"})),
+                calls_response(("find_route", route)),
+                text_response("경로"),
+            ]
+            reply = TestClient(app).post("/api/chat", json={"message": "치과대학 방면에서 곰상"}).raise_for_status().json()
+        self.assertEqual((reply["route"]["exclude_conditions"], reply["route"]["exclude_kinds"]), ([], []))
 
 class ApiTests(unittest.TestCase):
     def setUp(self):

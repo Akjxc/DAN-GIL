@@ -891,6 +891,8 @@ a {
   font-size: 13px;
   font-weight: 700;
   color: var(--text);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .map-toolbar-title i {
@@ -3984,5 +3986,147 @@ a {
   .bottom-sheet-top-slot .portal-chip {
     padding: 4px 9px;
     font-size: 11px;
+  }
+}
+
+/* Active Route Conditions Bar (Chatbot Footer & Desktop Map Toolbar) */
+.active-conditions-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.active-conditions-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.applied-condition-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #334155;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.applied-condition-chip[data-tone='neutral'] {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+
+.applied-condition-chip[data-tone='primary'] {
+  background: var(--primary-soft);
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.applied-condition-chip[data-tone='accent'] {
+  background: #f5f3ff;
+  border-color: #c4b5fd;
+  color: #5b21b6;
+}
+
+.applied-condition-chip[data-tone='warning'] {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.applied-condition-chip[data-tone='danger'] {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: #b91c1c;
+}
+
+.chat-active-conditions {
+  flex-shrink: 0;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chat-active-conditions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chat-active-conditions-note {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.chat-active-conditions-empty {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.map-active-conditions {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.map-active-conditions .active-conditions-chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 1px 0;
+}
+
+.map-active-conditions .active-conditions-chips::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 1120px) {
+  .map-active-conditions .active-conditions-label {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) and (max-height: 460px) {
+  .chat-active-conditions {
+    padding: 4px 8px;
+    gap: 3px;
+    margin-top: 4px;
+  }
+
+  .chat-active-conditions-head {
+    gap: 4px;
+  }
+
+  .applied-condition-chip {
+    padding: 1px 6px;
+    font-size: 10px;
   }
 }

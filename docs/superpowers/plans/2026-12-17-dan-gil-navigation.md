@@ -239,6 +239,7 @@ PowerShell에서 `$profiles = Import-PowerShellDataFile ./scripts/dangil-workers
    - [x] `python -m unittest discover -s tests`, `node --test frontend/tests/*.test.mjs`, `npm --prefix frontend run build`, `node frontend/scripts/check-api.mjs`, `git diff --check`를 실행한다. 로컬 검증이 실제 Redis 연결 없이 재현되는지 확인한다.
      - 로컬 통과(2026-12-19, `UPSTASH_*` 미설정·클라우드 미접속): Python 137건 OK(6.227s), Node 75/75(290.78ms), Vite 빌드 성공(49 modules, 258ms), `check-api.mjs` PASS, `git diff --check` exit 0.
    - [ ] minjun 프리뷰의 프론트·백엔드 배포 버전을 대조한다. 제보 전 활성 목록과 치과대학 방면 → 곰상 계단 회피 경로를 기록한다. 격리된 프리뷰에서 A가 제1공학관 엘리베이터 고장을 등록하고 B가 다음 20초 조회 또는 탭 복귀 시 마커와 한 번의 계단 없는 우회를 확인한다. B의 개인 제외가 A에게 공유되지 않아야 한다.
+     - 부분 확인(2026-12-19): `405f89f`가 `dangil-api`·`dan-gil-frontend` 양쪽 `minjun` 프리뷰에서 `READY`임을 확인했고, 사용자가 실제 Upstash Redis 기반 제보 등록과 다른 브라우저 자동 반영·우회(`engineering1Elevator`, `softwareMediaElevator`)를 확인했다. 2시간 만료·개인 제외 비공유·폴링 명령량 점검은 남아 있다.
    - [ ] 2시간 후 목록·마커 제거와 재검색 시 경로 복원 여부를 확인한다. 실제 만료 대기와 모의 시계 결과를 구분한다. 실제 인스턴스 간 공유도 두 브라우저 확인과 별개로 기록한다. [무료 한도](https://upstash.com/pricing/redis) 대비 폴링 명령 사용량을 점검한다.
 
 #### 3. 완료 판정과 복구
@@ -512,6 +513,14 @@ Antigravity가 로컬 Edge에서 FastAPI와 임시 SQLite를 사용해 수정 �
 - [ ] 곰상 → 도서관 3층 출입구에서 계단 없는 경로가 없을 때 대안 비교와 직접 선택을 확인한다. 계단·미확인 단수 표시, 폐쇄 구간 재진입 방지와 선택 취소를 검증한다.
 - [ ] 카카오 SDK 실패 시 SVG 지도, Gemini 지연 시 기본 브리핑, 위치 거부 시 수동 출발, 제보 실패 시 미등록 안내를 확인한다. 실제 서비스 결과와 대역 결과를 분리한다.
 - [ ] Copilot이 데스크톱과 모바일에서 R8.5 보정 화면을 독립 검토한다. 실제 휴대폰에서 STEP 14·15-B를 확인하고, R10을 재개한 경우 대상 건물은 층 전환과 미측량 구간의 개략선 전환을 확인한다.
+
+### 2.5 후속 보완 대기 항목 (2026-12-19 챗봇 별칭·조건 초기화·조건 칩 리뷰)
+
+`405f89f` 이후 로컬 구현(백엔드 `ctx_8062cc34de81`, 프론트 `ctx_9e94c1420051`)과 Copilot 독립 리뷰(`ctx_841dee11ae2d`: Python 144/144, `test_agent.py` 43/43, Node 76/76, Vite 빌드, `check-api.mjs` PASS, 데스크톱 `1366×768`·`1440×900` 및 모바일 `360×800` 확장 시트 정상)를 마쳤다. 아래 보완 2건은 추후 반영한다.
+
+- [ ] **P2 · 모바일 기본/가로 시트 조건 바 입력창 잘림 보완** (`frontend/src/components/RoutePanel.jsx:915`, `frontend/src/CampusExperience.css:4054`): `360×800` `default` 시트(y691–788 vs 바 y793.1·입력창 y854.3)와 `740×360` 가로 `default`/`expanded` 시트에서 `.chat-active-conditions` 바가 `.panel-chat-form` 입력창을 아래로 밀어 잘리는 현상을 수정한다.
+- [ ] **P3 · 보충 답변 조건 유지 vs 최단거리+제외 충돌 문구 정리** (`backend/agent.py:40`, `backend/tools.py:51-53`): 직전 되물음에 대한 보충 답변에서 새 기준(`최단거리` 등)이 이전 제외 조건과 충돌할 때 우선순위를 되묻도록 `SYSTEM_INSTRUCTION`을 보강한다.
+- **별칭·오매칭 정책 결정(사용자 합의)**: 실제 캠퍼스 별칭(`소웨관`, `1공/2공/3공`, `중도`, `혜당` 등)과 빈출 오타(`엘레베이터`, `승강기` 등)만 허용하고, 학교에 없거나 애매한 명칭은 챗봇이 다시 물어보게 유지한다. 실제 사용하지 않는 `학관` 별칭과 `(?<!공)` 예외 규칙은 제거했다(`hyeDang`: `혜당관`, `학생회관`, `혜당` 유지, Copilot P3 오매칭 지적 해소).
 
 ### 3. 판정과 종료 조건
 - [ ] 시나리오별로 환경·기대 결과·실제 결과·근거·담당자와 통과/실패/미검증을 기록한다. 키, 토큰, 원시 위치는 증거에서 제외한다.

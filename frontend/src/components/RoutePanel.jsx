@@ -22,16 +22,19 @@ import {
   stripDuplicateReportsNotice,
   summarizeScheduleStatus,
 } from '../schedule';
+import { describeAppliedRouteConditions } from '../segmentSelection';
 
 const edgeNames = {
   ...Object.fromEntries(links.map(edge => [edge.id, edge.name])),
   ...allEdgeNames,
 };
 
-function modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta) {
+function modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta, summaryLabel = '') {
   if (activeAlternativeMeta?.label) return `예외 대안 · ${activeAlternativeMeta.label}`;
   if (route?.exception_notice) return '대안 경로';
-  if (route?.source === 'chat') return '챗봇 경로';
+  if (route?.source === 'chat') {
+    return summaryLabel ? `챗봇 · ${summaryLabel}` : '챗봇 경로';
+  }
   const activeMode = modes.find((m) => m.id === mode);
   if (mode === 'indoor' && avoid) return `${activeMode?.name || '실내 위주'} · 계단 제외`;
   return activeMode?.name || '캠퍼스 길찾기';
@@ -88,6 +91,7 @@ export default function RoutePanel({
   activeAlternativeMeta = null,
   onCompareAlternatives,
   onSelectAlternative,
+  appliedExcludedIds = [],
 }) {
   const chatInputRef = useRef(null);
   const tabRefs = useRef({});
@@ -117,6 +121,14 @@ export default function RoutePanel({
   const slopeCount = route ? route.edges.filter((e) => e.condition === 'slope').length : 0;
   const elevatorCount = route ? route.edges.filter((e) => e.condition === 'elevator').length : 0;
   const activeStairSummary = formatActiveRouteStairSummary(route, activeAlternativeMeta);
+  const appliedConditions = describeAppliedRouteConditions(route, {
+    mode,
+    avoid,
+    activeAlternativeMeta,
+    appliedExcludedIds,
+    departure,
+  });
+  const chatConditionChips = [...appliedConditions.routeChips, ...appliedConditions.contextChips];
   const briefingLines = route?.briefing?.lines || [];
   const briefingSource = route?.briefing?.source || null;
   const routeDistanceM = Number.isFinite(route?.metrics?.distance_m)
@@ -650,7 +662,14 @@ export default function RoutePanel({
                 <span
                   className={`card-badge${stairCount > 0 || activeAlternativeMeta?.includes_stairs ? ' is-warning' : ''}`}
                 >
-                  {modeSummaryLabel(route, modes, mode, avoid, activeAlternativeMeta)}
+                  {modeSummaryLabel(
+                    route,
+                    modes,
+                    mode,
+                    avoid,
+                    activeAlternativeMeta,
+                    appliedConditions.summaryLabel,
+                  )}
                 </span>
               </div>
               {start === end && (
@@ -892,6 +911,35 @@ export default function RoutePanel({
               </div>
             )}
             <div ref={chatBottomRef} />
+          </div>
+          <div
+            className="chat-active-conditions"
+            data-testid="chat-active-conditions"
+            role="status"
+          >
+            {route || appliedConditions.contextChips.length > 0 ? (
+              <>
+                <div className="chat-active-conditions-head">
+                  <span className="active-conditions-label">적용 조건</span>
+                  <span className="chat-active-conditions-note">새 질문 시 이동 조건 초기화</span>
+                </div>
+                <div className="active-conditions-chips">
+                  {chatConditionChips.map((chip) => (
+                    <span
+                      key={chip.key}
+                      className="applied-condition-chip"
+                      data-tone={chip.tone}
+                    >
+                      {chip.label}
+                    </span>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <span className="chat-active-conditions-empty">
+                새 경로 질문마다 이동 조건이 초기화됩니다
+              </span>
+            )}
           </div>
           <form className="panel-chat-form" onSubmit={send}>
             <label className="sr-only" htmlFor="panel-question">

@@ -7,6 +7,145 @@ export const CONDITION_LABELS = {
   elevator: '엘리베이터',
 };
 
+const EXCLUDE_CONDITION_LABELS = {
+  stair: '계단 제외',
+  slope: '경사 제외',
+  elevator: '엘리베이터 제외',
+};
+
+const EXCLUDE_KIND_LABELS = {
+  outdoorPath: '실외 제외',
+  indoorPath: '실내 제외',
+};
+
+function normalizeStringList(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const raw of items) {
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
+
+function formatShortKstDeparture(departure) {
+  if (typeof departure !== 'string') return '';
+  const trimmed = departure.trim();
+  if (!trimmed) return '';
+  const dateTimeMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+  if (dateTimeMatch) {
+    return `${dateTimeMatch[2]}/${dateTimeMatch[3]} ${dateTimeMatch[4]}`;
+  }
+  const timeMatch = trimmed.match(/^(\d{2}:\d{2})/);
+  if (timeMatch) {
+    return timeMatch[1];
+  }
+  return trimmed;
+}
+
+export function describeAppliedRouteConditions(
+  route,
+  { mode, avoid, activeAlternativeMeta, appliedExcludedIds = [], departure = '' } = {},
+) {
+  const routeChips = [];
+
+  if (route) {
+    if (activeAlternativeMeta?.label) {
+      routeChips.push({
+        key: 'alternative',
+        label: `예외 대안 · ${activeAlternativeMeta.label}`,
+        tone: 'warning',
+      });
+    } else {
+      const metric =
+        route.metric === 'distance' ||
+        route.metric === 'indoor_priority' ||
+        route.metric === 'cost'
+          ? route.metric
+          : mode === 'indoor'
+            ? 'indoor_priority'
+            : mode === 'shortest'
+              ? 'distance'
+              : 'cost';
+
+      const hasExplicitConditions = Array.isArray(route.exclude_conditions);
+      const excludeConditions = hasExplicitConditions
+        ? normalizeStringList(route.exclude_conditions)
+        : metric !== 'distance' && (Boolean(avoid) || mode === 'accessible')
+          ? ['stair']
+          : [];
+      const excludeKinds = Array.isArray(route.exclude_kinds)
+        ? normalizeStringList(route.exclude_kinds)
+        : [];
+
+      const exclusionChips = [
+        ...excludeConditions.map((cond) => ({
+          key: `exclude-cond-${cond}`,
+          label: EXCLUDE_CONDITION_LABELS[cond] || `${CONDITION_LABELS[cond] || cond} 제외`,
+          tone: 'accent',
+        })),
+        ...excludeKinds.map((kind) => ({
+          key: `exclude-kind-${kind}`,
+          label: EXCLUDE_KIND_LABELS[kind] || `${kind} 제외`,
+          tone: 'accent',
+        })),
+      ];
+
+      if (metric === 'distance') {
+        routeChips.push({
+          key: 'metric-distance',
+          label: '최단 경로',
+          tone: 'neutral',
+        });
+      } else if (metric === 'indoor_priority') {
+        routeChips.push({
+          key: 'metric-indoor',
+          label: '실내 위주',
+          tone: 'primary',
+        });
+        routeChips.push(...exclusionChips);
+      } else if (exclusionChips.length > 0) {
+        routeChips.push(...exclusionChips);
+      } else {
+        routeChips.push({
+          key: 'metric-cost-default',
+          label: '기본 경로 (조건 없음)',
+          tone: 'neutral',
+        });
+      }
+    }
+  }
+
+  const contextChips = [];
+  const normalizedExcludedIds = normalizeEdgeIds(appliedExcludedIds);
+  if (normalizedExcludedIds.length > 0) {
+    contextChips.push({
+      key: 'private-exclusions',
+      label: `개인 제외 ${normalizedExcludedIds.length}개`,
+      tone: 'danger',
+    });
+  }
+
+  const shortDeparture = formatShortKstDeparture(departure);
+  if (shortDeparture) {
+    contextChips.push({
+      key: 'departure',
+      label: `출발 ${shortDeparture}`,
+      tone: 'neutral',
+    });
+  }
+
+  return {
+    routeChips,
+    contextChips,
+    summaryLabel: routeChips.map((chip) => chip.label).join(' · '),
+  };
+}
+
 export function normalizeEdgeIds(edgeIds) {
   if (!Array.isArray(edgeIds)) return [];
   const seen = new Set();

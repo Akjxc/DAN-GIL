@@ -4,6 +4,7 @@ import { buildRouteSegments } from '../src/routeOverlay.js';
 import {
   buildRouteConditionsSnapshot,
   countSegmentSelectedEdges,
+  describeAppliedRouteConditions,
   describeSegmentLabel,
   getSegmentEdgeOptions,
   isSegmentSelected,
@@ -193,4 +194,105 @@ test('resolveChatRouteConditions does not assume every cost route is stair-free 
   );
   assert.equal(costExplicitNoExclude.mode, 'shortest');
   assert.equal(costExplicitNoExclude.avoid, false);
+  assert.equal(costExplicitNoExclude.retryMode, 'cost');
+});
+
+test('describeAppliedRouteConditions summarizes backend metric, exclusions, alternatives, context, and legacy fallbacks', () => {
+  // 1. cost + ['stair'] -> 계단 제외
+  const costStair = describeAppliedRouteConditions({
+    metric: 'cost',
+    exclude_conditions: ['stair'],
+    exclude_kinds: [],
+  });
+  assert.deepEqual(costStair.routeChips, [
+    { key: 'exclude-cond-stair', label: '계단 제외', tone: 'accent' },
+  ]);
+  assert.equal(costStair.summaryLabel, '계단 제외');
+
+  // 2. indoor_priority + ['stair'] + ['outdoorPath'] -> 실내 위주, 계단 제외, 실외 제외
+  const indoorStair = describeAppliedRouteConditions({
+    metric: 'indoor_priority',
+    exclude_conditions: ['stair'],
+    exclude_kinds: ['outdoorPath'],
+  });
+  assert.deepEqual(indoorStair.routeChips, [
+    { key: 'metric-indoor', label: '실내 위주', tone: 'primary' },
+    { key: 'exclude-cond-stair', label: '계단 제외', tone: 'accent' },
+    { key: 'exclude-kind-outdoorPath', label: '실외 제외', tone: 'accent' },
+  ]);
+  assert.equal(indoorStair.summaryLabel, '실내 위주 · 계단 제외 · 실외 제외');
+
+  // 3. cost + [] even with 0 stair edges and stale accessible fallback -> 기본 경로 (조건 없음)
+  const costDefault = describeAppliedRouteConditions(
+    {
+      metric: 'cost',
+      exclude_conditions: [],
+      exclude_kinds: [],
+      edges: [{ id: 'e1', condition: 'flat' }],
+    },
+    { mode: 'accessible', avoid: true },
+  );
+  assert.deepEqual(costDefault.routeChips, [
+    { key: 'metric-cost-default', label: '기본 경로 (조건 없음)', tone: 'neutral' },
+  ]);
+  assert.equal(costDefault.summaryLabel, '기본 경로 (조건 없음)');
+
+  // 4. distance -> 최단 경로
+  const distanceRoute = describeAppliedRouteConditions({
+    metric: 'distance',
+    exclude_conditions: [],
+    exclude_kinds: [],
+  });
+  assert.deepEqual(distanceRoute.routeChips, [
+    { key: 'metric-distance', label: '최단 경로', tone: 'neutral' },
+  ]);
+  assert.equal(distanceRoute.summaryLabel, '최단 경로');
+
+  // 5. activeAlternativeMeta overrides route chips
+  const altRoute = describeAppliedRouteConditions(
+    { metric: 'cost', exclude_conditions: ['stair'] },
+    { activeAlternativeMeta: { label: '계단 최소 대안' } },
+  );
+  assert.deepEqual(altRoute.routeChips, [
+    { key: 'alternative', label: '예외 대안 · 계단 최소 대안', tone: 'warning' },
+  ]);
+  assert.equal(altRoute.summaryLabel, '예외 대안 · 계단 최소 대안');
+
+  // 6. contextChips show private exclusions and departure even when route is null
+  const noRouteWithContext = describeAppliedRouteConditions(null, {
+    appliedExcludedIds: ['e1', 'e2', 'e1'],
+    departure: '2026-12-19T21:30',
+  });
+  assert.deepEqual(noRouteWithContext.routeChips, []);
+  assert.equal(noRouteWithContext.summaryLabel, '');
+  assert.deepEqual(noRouteWithContext.contextChips, [
+    { key: 'private-exclusions', label: '개인 제외 2개', tone: 'danger' },
+    { key: 'departure', label: '출발 12/19 21:30', tone: 'neutral' },
+  ]);
+
+  // 7. legacy/mock response omitting exclude_conditions falls back to mode/avoid
+  const legacyAccessible = describeAppliedRouteConditions(
+    { metric: 'cost' },
+    { mode: 'accessible', avoid: true },
+  );
+  assert.deepEqual(legacyAccessible.routeChips, [
+    { key: 'exclude-cond-stair', label: '계단 제외', tone: 'accent' },
+  ]);
+
+  const legacyIndoorAvoid = describeAppliedRouteConditions(
+    { metric: 'indoor_priority' },
+    { mode: 'indoor', avoid: true },
+  );
+  assert.deepEqual(legacyIndoorAvoid.routeChips, [
+    { key: 'metric-indoor', label: '실내 위주', tone: 'primary' },
+    { key: 'exclude-cond-stair', label: '계단 제외', tone: 'accent' },
+  ]);
+
+  const legacyCostNoAvoid = describeAppliedRouteConditions(
+    { metric: 'cost' },
+    { mode: 'shortest', avoid: false },
+  );
+  assert.deepEqual(legacyCostNoAvoid.routeChips, [
+    { key: 'metric-cost-default', label: '기본 경로 (조건 없음)', tone: 'neutral' },
+  ]);
 });
