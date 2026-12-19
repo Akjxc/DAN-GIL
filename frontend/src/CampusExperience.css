@@ -1381,13 +1381,6 @@ a {
   overflow-wrap: anywhere;
 }
 
-.segment-option-id {
-  font-size: 9.5px;
-  color: #64748b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  overflow-wrap: anywhere;
-}
-
 /* Interactive SVG Route Segments */
 .route-segment.is-selectable {
   cursor: pointer;
@@ -3022,13 +3015,6 @@ a {
   overflow-wrap: anywhere;
 }
 
-.block-detail-list code {
-  font-size: 10px;
-  background: rgba(255, 255, 255, 0.7);
-  padding: 1px 4px;
-  border-radius: 4px;
-}
-
 .place-card-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3206,14 +3192,6 @@ a {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.report-target-summary code {
-  font-size: 10.5px;
-  color: #475569;
-  background: #e2e8f0;
-  padding: 1px 6px;
-  border-radius: 5px;
 }
 
 .report-target-summary small {
@@ -3499,11 +3477,6 @@ a {
   font-size: 10px;
   color: var(--text-muted);
   overflow-wrap: anywhere;
-}
-
-.chat-report-selected-info code {
-  font-size: 9.5px;
-  color: #475569;
 }
 
 .chat-report-hint {

@@ -2820,7 +2820,6 @@ export default function CampusExperience() {
                                 {opt.fromName} → {opt.toName}
                               </small>
                             )}
-                            <code className="segment-option-id">{opt.id}</code>
                           </span>
                         </label>
                       </li>
@@ -2875,8 +2874,7 @@ export default function CampusExperience() {
                         <strong>{item.targetName}</strong>
                       </div>
                       <small>
-                        <code>{item.target_id}</code> · 만료 {formatExpiryTimeKst(item.expires_at)} (
-                        {formatRemainingMinutes(item.expires_at, clockNow)})
+                        만료 {formatExpiryTimeKst(item.expires_at)} ({formatRemainingMinutes(item.expires_at, clockNow)})
                       </small>
                     </li>
                   ))}

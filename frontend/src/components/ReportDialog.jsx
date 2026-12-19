@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BUILDING_NAMES, getNodeBuildingId } from '../portals';
 import {
+  buildDisambiguatedTargetLabels,
   buildTargetOptionLabel,
   formatExpiryTimeKst,
   hasDuplicateActiveReport,
@@ -75,6 +76,11 @@ export default function ReportDialog({
     [route],
   );
 
+  const labelMap = useMemo(() => {
+    const source = targetType === 'node' ? nodes : edges;
+    return buildDisambiguatedTargetLabels(source, targetType, nodesById);
+  }, [targetType, nodes, edges, nodesById]);
+
   const allOptions = useMemo(() => {
     const source = targetType === 'node' ? nodes : edges;
     const routeSet = targetType === 'node' ? routeNodeIds : routeEdgeIds;
@@ -87,7 +93,7 @@ export default function ReportDialog({
       const option = {
         id: item.id,
         item,
-        label: buildTargetOptionLabel(item, targetType, nodesById),
+        label: labelMap.get(item.id) || buildTargetOptionLabel(item, targetType, nodesById),
       };
       if (routeSet.has(item.id)) routeItems.push(option);
       else otherItems.push(option);
@@ -96,7 +102,7 @@ export default function ReportDialog({
     const byLabel = (a, b) => a.label.localeCompare(b.label, 'ko');
     otherItems.sort(byLabel);
     return { routeItems, otherItems, flat: [...routeItems, ...otherItems] };
-  }, [targetType, nodes, edges, nodesById, routeNodeIds, routeEdgeIds, searchQuery]);
+  }, [targetType, nodes, edges, nodesById, labelMap, routeNodeIds, routeEdgeIds, searchQuery]);
 
   // Initialize form state and focus management when dialog opens/closes
   useEffect(() => {
@@ -193,7 +199,9 @@ export default function ReportDialog({
   if (!open) return null;
 
   const selectedItem = targetType === 'node' ? nodesById[targetId] : edgesById[targetId];
-  const selectedLabel = selectedItem ? buildTargetOptionLabel(selectedItem, targetType, nodesById) : targetId;
+  const selectedLabel =
+    labelMap.get(targetId) ||
+    (selectedItem ? buildTargetOptionLabel(selectedItem, targetType, nodesById) : '');
   const duplicateBlock = hasDuplicateActiveReport(activeBlocks, {
     target_type: targetType,
     target_id: targetId,
@@ -304,8 +312,8 @@ export default function ReportDialog({
               className="report-search-input"
               placeholder={
                 targetType === 'node'
-                  ? '이름·건물·ID 검색 (예: 제1공학관 엘리베이터, engineering1Elevator)'
-                  : '구간 이름·ID 검색 (예: 제1공학관 4층)'
+                  ? '이름·건물 검색 (예: 제1공학관 엘리베이터)'
+                  : '구간 이름 검색 (예: 제1공학관 4층)'
               }
               value={searchQuery}
               disabled={submitting}
@@ -329,7 +337,7 @@ export default function ReportDialog({
                 <optgroup label="현재 경로에 포함된 대상">
                   {allOptions.routeItems.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.label} ({opt.id})
+                      {opt.label}
                     </option>
                   ))}
                 </optgroup>
@@ -338,7 +346,7 @@ export default function ReportDialog({
                 <optgroup label={targetType === 'node' ? '전체 시설·장소' : '전체 이동 구간'}>
                   {allOptions.otherItems.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.label} ({opt.id})
+                      {opt.label}
                     </option>
                   ))}
                 </optgroup>
@@ -348,7 +356,6 @@ export default function ReportDialog({
               <div className="report-target-summary">
                 <div className="report-target-summary-row">
                   <strong>{selectedLabel}</strong>
-                  <code>{targetId}</code>
                 </div>
                 {targetType === 'node' && (
                   <small>노드 제보는 해당 시설에 연결된 모든 층과 방향을 차단합니다.</small>
