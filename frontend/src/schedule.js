@@ -15,14 +15,20 @@ function isValidCalendarDate(year, month, day, hour, minute, second) {
 }
 
 /**
- * Convert a KST datetime-local string (`YYYY-MM-DDTHH:mm`) to an ISO-8601 string
+ * Convert a KST time (today) or datetime string to an ISO-8601 string
  * with explicit `+09:00` offset. Returns `undefined` when empty ("now") so callers
  * omit `departure_at` from JSON payloads.
  */
-export function formatKstDepartureAt(value) {
+export function formatKstDepartureAt(value, now = new Date()) {
   if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
+  let trimmed = value.trim();
   if (!trimmed) return undefined;
+
+  if (/^\d{2}:\d{2}$/.test(trimmed)) {
+    const todayKst = new Date(now.getTime() + 9 * 60 * 60 * 1000)
+      .toISOString().slice(0, 10);
+    trimmed = `${todayKst}T${trimmed}`;
+  }
 
   const match = LOCAL_DATETIME_RE.exec(trimmed) || KST_ISO_RE.exec(trimmed);
   if (!match) return undefined;
@@ -37,6 +43,7 @@ export function formatKstDepartureAt(value) {
 export function formatKstDisplayLabel(value) {
   const iso = formatKstDepartureAt(value);
   if (!iso) return '현재 시각';
+  if (/^\d{2}:\d{2}$/.test(value.trim())) return `${value.trim()} (KST)`;
   const [, , month, day, hour, minute] = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso) || [];
   if (!month) return '현재 시각';
   return `${Number(month)}/${Number(day)} ${hour}:${minute} (KST)`;
