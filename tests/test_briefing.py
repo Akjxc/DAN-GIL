@@ -36,6 +36,14 @@ class BriefingTests(unittest.TestCase):
     def post(self, token, **extra):
         return self.client.post("/api/briefing", json={"token": token, **extra})
 
+    def test_indoor_briefing_leads_with_outdoor_travel_and_keeps_stair_data(self):
+        result = self.client.post("/api/routes", json={
+            "start_node_id": "hyeDangYardJc", "end_node_id": "educationEntranceF1",
+            "metric": "indoor_priority", "departure_at": "2026-12-19T22:31:00+09:00",
+        }).raise_for_status().json()
+        self.assertEqual(result["metrics"]["stair_sections"], 3)
+        self.assertIn("실외 구간 5개를 약 257m", result["briefing"]["lines"][0])
+
     def test_stateless_enrichment_and_local_replay_limit(self):
         initial = self.route()["briefing"]
         self.assertEqual(initial["lines"], ["계단이 없는 경로예요.", "제1공학관 엘리베이터를 타고 1층에서 4층으로 올라가요."])

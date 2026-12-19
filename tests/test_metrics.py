@@ -64,6 +64,15 @@ class MetricTests(unittest.TestCase):
             if metric == "distance":
                 self.assertGreater(result["distance_m"], 0)
 
+    def test_shortest_briefing_leads_with_distance_regardless_of_stairs(self):
+        for condition in ("stair", "flat"):
+            self.first.update(condition=condition, stairs_count=14 if condition == "stair" else None)
+            lines = self.direct(metric="distance")["briefing"]["lines"]
+            self.assertIn("100m", lines[0])
+            self.assertEqual(" ".join(lines).count("100m"), 1)
+            self.assertNotIn("계단", " ".join(lines))
+            self.assertIn("120초", " ".join(lines))
+
     def test_no_stairs_and_missing_duration(self):
         self.first.update(condition="flat", stairs_count=None, duration_seconds=None)
         result = self.direct()

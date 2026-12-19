@@ -228,6 +228,23 @@ test('formatActiveRouteStairSummary reports actual stair sections and unknown st
   );
 });
 
+test('ordinary stairs stay in statistics without triggering a warning', () => {
+  for (const metric of ['distance', 'indoor_priority', 'cost']) {
+    for (const stairs_count of [null, 14]) {
+      const route = { metric, metrics: { stair_sections: 1, stairs_count }, exclude_conditions: [] };
+      assert.equal(formatActiveRouteStairSummary(route), null);
+    }
+  }
+  assert.equal(formatActiveRouteStairSummary({ metric: 'distance', edges: [{ condition: 'stair' }] }), null);
+});
+
+test('indoor preference keeps ordinary stairs out of warnings but preserves stair alternatives', () => {
+  const indoor = { ...sampleOkRoute, metric: 'indoor_priority', exclude_conditions: [] };
+  assert.equal(formatActiveRouteStairSummary(indoor), null);
+  assert.match(formatActiveRouteStairSummary(indoor, { includes_stairs: true }), /계단 1구간 포함/);
+  assert.match(formatActiveRouteStairSummary({ ...indoor, exclude_conditions: ['stair'] }), /계단 1구간 포함/);
+});
+
 test('revalidateSelectedCandidate rejects strict_available or changed/blocked candidates without silently swapping', () => {
   const candidate = {
     kind: 'min_stairs',
