@@ -61,3 +61,25 @@
 ## 오프라인 검증
 
 저장소 루트에서 `python -m unittest discover -s tests -p test_reports.py -v`를 실행한다. 테스트는 임시 파일을 공유하는 두 Uvicorn 프로세스를 루프백 임의 포트에 띄운다. 동시에 같은 제보를 제출하고 119분에 계단 없는 우회, 120분에 양쪽 목록과 원래 경로 복구를 검사한다. Vercel 환경을 모의해 제보 비활성화와 원격 조회 실패·복구를 검사한다. 외부 서비스나 실제 Gemini 호출은 사용하지 않는다.
+
+## Upstash Redis REST 공유 저장소
+
+Vercel처럼 로컬 파일이 없는 환경에서는 `UPSTASH_REDIS_REST_URL`과 `UPSTASH_REDIS_REST_TOKEN`을 서버 전용 환경변수로 설정하면 `UpstashRedisStore`가 제보를 공유한다. 값은 저장소나 프론트엔드에 넣지 않는다.
+
+- URL은 `https`, host 필수, userinfo·query·fragment 없음, path는 비어 있거나 `/`만 허용한다. 토큰은 비어 있거나 공백·제어문자를 포함할 수 없다.
+- 둘 중 하나라도 설정되면 `DANGIL_REPORTS_DB`, `DANGIL_REPORTS_URL`, `DANGIL_REPORTS_TOKEN`, `DANGIL_REPORTS_ORIGIN_TOKEN`과 함께 쓸 수 없다. 충돌, 누락, 빈 값, 형식 오류는 모두 503이며 SQLite·메모리로 대체하지 않는다. `VERCEL=1`에서 위 6개가 모두 없을 때만 제보 기능이 비활성(`reports_disabled`)이다.
+- 키 접두사는 요청이 아니라 `VERCEL_ENV`, `VERCEL_GIT_COMMIT_REF`로만 정한다.
+
+| 환경 | 접두사 |
+| --- | --- |
+| `production` | `dangil:production:` |
+| `preview`, 브랜치 `minjun` | `dangil:preview:minjun:` |
+| `preview`, 안전한 이름(`[A-Za-z0-9._-]{1,64}`) | `dangil:preview:<브랜치>:` |
+| `preview`, 그 밖의 이름(예: `/` 포함) | `dangil:preview:ref:<SHA-256 앞 16자>:` |
+| 그 외(`VERCEL_ENV` 없음·`development`·알 수 없음, preview인데 브랜치 없음) | 503 |
+
+- 키: `<접두사>reports:data`(Hash), `<접두사>reports:exp`(만료 ms 점수 Sorted Set), `<접두사>attempts:<HMAC 해시>`(제출 시각 Sorted Set). 클라이언트 주소 원문은 저장하지 않는다.
+- `POST /api/reports`와 `GET /api/blocks`는 각각 Lua `EVAL` 한 번으로 만료 정리, 제한 확인, 등록 또는 조회를 원자적으로 처리한다. 중복 제출은 횟수에 포함되며 최초 `id`와 만료를 바꾸지 않는다.
+- HTTP 오류, 시간 초과, `error`, 잘못된 응답, 손상된 데이터, `exp`에는 있지만 `data`에 없는 항목은 빈 목록이 아니라 503이다.
+
+오프라인 검증은 `python -m unittest discover -s tests -v`로 한다. 모의 REST 평가기를 쓰므로 실제 Upstash와 Lua 호환성, Preview 실연결은 배포 전에 별도로 확인해야 한다. `frontend/scripts/check-api.mjs`는 `UPSTASH_*` 환경변수를 상속하지 않는다.

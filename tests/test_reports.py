@@ -1,5 +1,6 @@
 """Offline tests, including two spawned ASGI servers on loopback."""
 
+import json as json_module
 import multiprocessing
 import os
 import socket
@@ -8,6 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -17,7 +19,9 @@ from fastapi.testclient import TestClient
 
 from backend.agent import RouteAgent
 from backend.main import app
-from backend.reports import LIMIT, UNVERIFIED, MemoryStore, SQLiteStore, StoreUnavailable, get_store
+from backend import reports as reports_module
+from backend.reports import (ACTIVE_LUA, EPOCH, LIMIT, REGISTER_LUA, UNVERIFIED, MemoryStore, SQLiteStore,
+                             RateLimited, ReportRequest, StoreUnavailable, UpstashRedisStore, get_store, reports_disabled)
 from backend.tools import ToolExecutor
 
 START = datetime(2026, 12, 17, 3, tzinfo=UTC)
@@ -241,3 +245,265 @@ class SharedTests(unittest.TestCase):
         for client in clients:
             self.assertEqual(client.get("/api/blocks").json(), [])
             self.assertEqual(client.post("/api/routes", json=ROUTE).json(), original)
+
+
+class FakeUpstash:
+    """In-memory stand-in for the REST endpoint. It mirrors the two Lua scripts in Python,
+    so it checks the contract and key layout, not real Redis Lua compatibility."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.hashes, self.zsets, self.calls = {}, {}, []
+        self.fail = None
+
+    def zrange(self, key, low=float("-inf"), high=float("inf")):
+        z = self.zsets.get(key, {})
+        return [m for m, s in sorted(z.items(), key=lambda i: (i[1], i[0])) if low <= s <= high]
+
+    def purge(self, data, exp, now):
+        for field in self.zrange(exp, high=now):
+            self.hashes.get(data, {}).pop(field, None)
+            del self.zsets[exp][field]
+
+    def post(self, url, headers=None, json=None, **kwargs):
+        self.calls.append((url, headers, json, kwargs))
+        if self.fail:
+            return self.fail() if callable(self.fail) else self.fail
+        _, script, numkeys, *rest = json
+        keys, args = rest[:numkeys], rest[numkeys:]
+        with self.lock:
+            data, exp = keys[:2]
+            now = int(args[0])
+            self.purge(data, exp, now)
+            if script == ACTIVE_LUA:
+                out = []
+                for field in self.zrange(exp):
+                    if field not in self.hashes.get(data, {}):
+                        return httpx.Response(400, json={"error": "missing report payload"})
+                    out.append([field, str(self.zsets[exp][field]), self.hashes[data][field]])
+                return httpx.Response(200, json={"result": out})
+            assert script == REGISTER_LUA
+            attempts = self.zsets.setdefault(keys[2], {})
+            for member in self.zrange(keys[2], high=now - int(args[5])):
+                del attempts[member]
+            if len(attempts) >= int(args[4]):
+                return httpx.Response(200, json={"result": "RATE_LIMITED"})
+            attempts[args[3]] = now
+            hashed = self.hashes.setdefault(data, {})
+            if args[2] not in hashed:
+                hashed[args[2]] = args[6]
+                self.zsets.setdefault(exp, {})[args[2]] = int(args[1])
+            return httpx.Response(200, json={"result": hashed[args[2]]})
+
+
+URL, TOKEN, PROD = "https://store.example.org", "offline-token", "dangil:production:"
+
+
+class ConfigTests(unittest.TestCase):
+    base = {"UPSTASH_REDIS_REST_URL": URL, "UPSTASH_REDIS_REST_TOKEN": TOKEN,
+            "VERCEL": "1", "VERCEL_ENV": "production"}
+
+    def prefix(self, **changes):
+        env = {k: v for k, v in (self.base | changes).items() if v is not None}
+        with patch.dict(os.environ, env, clear=True):
+            return get_store().prefix
+
+    def unavailable(self, **changes):
+        env = {k: v for k, v in (self.base | changes).items() if v is not None}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertFalse(reports_disabled())
+            with self.assertRaises(StoreUnavailable):
+                get_store()
+
+    def test_disabled_only_when_vercel_and_nothing_configured(self):
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=True):
+            self.assertTrue(reports_disabled())
+        for key in ("DANGIL_REPORTS_DB", "DANGIL_REPORTS_URL", "DANGIL_REPORTS_TOKEN",
+                    "DANGIL_REPORTS_ORIGIN_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"):
+            with patch.dict(os.environ, {"VERCEL": "1", key: ""}, clear=True):
+                self.assertFalse(reports_disabled())
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(reports_disabled())
+
+    def test_incomplete_empty_invalid_and_conflicting_settings(self):
+        for key in ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"):
+            self.unavailable(**{key: None})
+            self.unavailable(**{key: ""})
+        for url in ("http://store.example.org", "https://store.example.org/path", "https://store.example.org/x/",
+                    "https://store.example.org?a=1", "https://store.example.org/?", "https://store.example.org#f",
+                    "https://user@store.example.org", "https://user:pw@store.example.org", "https:///",
+                    "https://store.example.org:bad", "store.example.org"):
+            self.unavailable(UPSTASH_REDIS_REST_URL=url)
+        for token in ("a b", " token", "tok\nen", "tok\x01en", "tok\ten"):
+            self.unavailable(UPSTASH_REDIS_REST_TOKEN=token)
+        for key in ("DANGIL_REPORTS_DB", "DANGIL_REPORTS_URL", "DANGIL_REPORTS_TOKEN",
+                    "DANGIL_REPORTS_ORIGIN_TOKEN"):
+            self.unavailable(**{key: "x"})
+            self.unavailable(**{key: ""})
+
+    def test_environment_never_falls_back(self):
+        for changes in ({"VERCEL_ENV": None}, {"VERCEL_ENV": "development"}, {"VERCEL_ENV": "other"},
+                        {"VERCEL": None, "VERCEL_ENV": None}, {"VERCEL_ENV": "preview"},
+                        {"VERCEL_ENV": "preview", "VERCEL_GIT_COMMIT_REF": ""},
+                        *({"VERCEL_ENV": "preview", "VERCEL_GIT_COMMIT_REF": ref}
+                          for ref in ("   ", "a b", "a\nb")),
+                        {"VERCEL_ENV": "development", "VERCEL_GIT_COMMIT_REF": "minjun"}):
+            self.unavailable(**changes)
+
+    def test_prefixes(self):
+        self.assertEqual(self.prefix(), PROD)
+        self.assertEqual(self.prefix(UPSTASH_REDIS_REST_URL=URL + "/"), PROD)
+        preview = dict(VERCEL_ENV="preview")
+        self.assertEqual(self.prefix(**preview, VERCEL_GIT_COMMIT_REF="minjun"), "dangil:preview:minjun:")
+        self.assertEqual(self.prefix(**preview, VERCEL_GIT_COMMIT_REF="feature-1"), "dangil:preview:feature-1:")
+        slash = self.prefix(**preview, VERCEL_GIT_COMMIT_REF="feature/one")
+        other = self.prefix(**preview, VERCEL_GIT_COMMIT_REF="feature/two")
+        self.assertRegex(slash, r"^dangil:preview:ref:[0-9a-f]{16}:$")
+        self.assertEqual(len({slash, other, PROD, "dangil:preview:minjun:", "dangil:preview:feature-1:"}), 5)
+
+
+class UpstashTests(unittest.TestCase):
+    def setUp(self):
+        self.now = START
+        self.fake = FakeUpstash()
+        self.enterContext(patch("backend.reports.httpx.post", side_effect=self.fake.post))
+        self.store = self.new(PROD)
+        for name in ("backend.main.get_store", "backend.tools.get_store"):
+            self.enterContext(patch(name, side_effect=lambda: self.store))
+        self.client = self.enterContext(TestClient(app))
+
+    def new(self, prefix):
+        return UpstashRedisStore(URL + "/", TOKEN, prefix, lambda: self.now)
+
+    def post(self, body=NODE):
+        response = self.client.post("/api/reports", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_dedup_and_boundaries(self):
+        first = self.post()
+        self.assertEqual(first["expires_at"], "2026-12-17T05:00:00Z")
+        self.now += timedelta(minutes=119, seconds=59)
+        self.assertEqual(self.post(), first)
+        second = self.post(dict(NODE, reason="공사"))
+        self.assertEqual(self.client.get("/api/blocks").json(), [first, second])
+        self.now = START + timedelta(hours=2)
+        self.assertEqual(self.client.get("/api/blocks").json(), [second])
+        self.assertNotEqual(self.post()["id"], first["id"])
+        self.now = START + timedelta(hours=2, minutes=1) - timedelta(milliseconds=1)
+        self.assertEqual(len(self.client.get("/api/blocks").json()), 2)
+
+    def test_limit_counts_duplicates_and_recovers(self):
+        for _ in range(LIMIT):
+            self.post()
+        self.now += timedelta(seconds=59)
+        response = self.client.post("/api/reports", json=EDGE)
+        self.assertEqual((response.status_code, response.headers["Retry-After"]), (429, "60"))
+        self.assertEqual(len(self.client.get("/api/blocks").json()), 1)
+        self.now = START + timedelta(seconds=60)
+        self.post(EDGE)
+
+    def test_naive_clock_is_unavailable(self):
+        self.now = START.replace(tzinfo=None)
+        self.assertEqual(self.client.post("/api/reports", json=NODE).status_code, 503)
+        self.assertEqual(self.client.get("/api/blocks").status_code, 503)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_one_eval_per_operation_and_request_shape(self):
+        self.post()
+        self.client.get("/api/blocks")
+        self.assertEqual(len(self.fake.calls), 2)
+        for (url, headers, command, kwargs), script in zip(self.fake.calls, (REGISTER_LUA, ACTIVE_LUA)):
+            self.assertEqual(url, URL + "/")
+            self.assertEqual(command[:2], ["EVAL", script])
+            self.assertEqual(headers, {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json",
+                                       "Cache-Control": "no-store"})
+            self.assertEqual((kwargs["timeout"], kwargs["follow_redirects"], kwargs["trust_env"]), (3, False, False))
+            self.assertTrue(all(k.startswith(PROD) for k in command[3:3 + command[2]]))
+
+    def test_client_address_is_hashed(self):
+        self.client.post("/api/reports", json=NODE, headers={"X-Forwarded-For": "203.0.113.9"})
+        text = repr(self.fake.calls) + repr(self.fake.zsets) + repr(self.fake.hashes)
+        self.assertNotIn("testclient", text)
+        self.assertNotIn("203.0.113.9", text)
+        self.assertEqual(len([k for k in self.fake.zsets if k.startswith(PROD + "attempts:")]), 1)
+
+    def test_failures_are_never_empty_lists(self):
+        report = self.post()
+        good = json_module.dumps(report, ensure_ascii=False)
+        cases = [httpx.Response(code, json={"result": []}) for code in (401, 403, 429, 500)]
+        cases += [httpx.Response(200, json={"error": "boom", "result": []}), httpx.Response(200, content=b"{"),
+                  httpx.Response(200, json=[]), httpx.Response(200, json={}),
+                  httpx.Response(200, json={"result": "x"}), httpx.Response(200, json={"result": [1]}), httpx.Response(200, json={"result": [["a", "1"]]}),
+                  httpx.Response(200, json={"result": ["{}"]}), httpx.Response(200, json={"result": None})]
+        for fail in cases + [lambda: (_ for _ in ()).throw(httpx.ReadTimeout("offline"))]:
+            self.fake.fail = fail
+            self.assertEqual(self.client.get("/api/blocks").status_code, 503)
+        self.fake.fail = httpx.Response(200, json={"result": ["{}"]})
+        self.assertEqual(self.client.post("/api/reports", json=NODE).status_code, 503)
+        self.fake.fail = httpx.Response(200, json={"result": good.replace("고장", "공사")})
+        self.assertEqual(self.client.post("/api/reports", json=NODE).status_code, 503)
+        self.fake.fail = None
+        self.assertEqual(self.client.get("/api/blocks").json(), [report])
+
+    def test_inconsistent_active_data_is_unavailable(self):
+        report = self.post()
+        data, exp = PROD + "reports:data", PROD + "reports:exp"
+        field, payload = next(iter(self.fake.hashes[data].items()))
+        score = self.fake.zsets[exp][field]
+
+        def check(payload=payload, score=score, field=field):
+            self.fake.hashes[data] = {field: payload}
+            self.fake.zsets[exp] = {field: score}
+            response = self.client.get("/api/blocks")
+            self.assertEqual((response.status_code, response.json()["detail"]["code"]),
+                             (503, "reports_unavailable"))
+
+        check(payload=payload.replace(NODE["target_id"], "other"))
+        check(payload=payload.replace(NODE["reason"], "공사"))
+        check(score=score + 1)
+        self.fake.fail = httpx.Response(200, json={"result": [[field, "abc", payload]]})
+        self.assertEqual(self.client.get("/api/blocks").status_code, 503)
+        self.fake.fail = None
+        self.fake.hashes[data] = {field: payload}
+        self.fake.zsets[exp] = {field: score}
+        self.assertEqual(self.client.get("/api/blocks").json(), [report])
+        # Payload and score agree but are already expired relative to the clock.
+        stale = json_module.dumps(dict(report, expires_at="2026-12-17T02:59:59Z"), ensure_ascii=False)
+        stale_score = (START - EPOCH) // timedelta(milliseconds=1) - 1000
+        self.fake.fail = httpx.Response(200, json={"result": [[field, str(stale_score), stale]]})
+        self.assertEqual(self.client.get("/api/blocks").status_code, 503)
+
+    def test_register_returns_expired_payload_is_unavailable(self):
+        report = self.post()
+        stale = dict(report, expires_at="2026-12-17T03:00:00Z")
+        self.fake.fail = httpx.Response(200, json={"result": json_module.dumps(stale, ensure_ascii=False)})
+        self.assertEqual(self.client.post("/api/reports", json=NODE).status_code, 503)
+
+    def test_member_without_payload_is_unavailable(self):
+        self.post()
+        self.fake.hashes[PROD + "reports:data"].clear()
+        response = self.client.get("/api/blocks")
+        self.assertEqual((response.status_code, response.json()["detail"]["code"]), (503, "reports_unavailable"))
+
+    def test_prefixes_are_isolated(self):
+        preview = self.new("dangil:preview:minjun:")
+        for _ in range(LIMIT):
+            self.store.register(ReportRequest(**NODE), "client")
+        with self.assertRaises(RateLimited):
+            self.store.register(ReportRequest(**NODE), "client")
+        report = preview.register(ReportRequest(**NODE), "client")
+        self.assertNotEqual(report, self.store.active()[0])
+        self.assertEqual(len(preview.active()), 1)
+        self.now += timedelta(hours=1)
+        later = preview.register(ReportRequest(**EDGE), "client")
+        self.now = START + timedelta(hours=2)
+        self.assertEqual(self.store.active(), [])
+        self.assertEqual(preview.active(), [later])
+
+    def test_concurrent_instances_agree(self):
+        stores = [self.new(PROD), self.new(PROD)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(lambda s: s.register(ReportRequest(**NODE), "client"), stores)
+        self.assertEqual(first, second)
+        self.assertEqual(stores[0].active(), [first])

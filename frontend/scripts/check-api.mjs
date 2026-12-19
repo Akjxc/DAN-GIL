@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const python = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (/^(DANGIL_|GEMINI_|VERCEL)/i.test(key)) delete env[key];
+  if (/^(DANGIL_|GEMINI_|VERCEL|UPSTASH_)/i.test(key)) delete env[key];
 }
 const backend = spawn(python, ['-c', `
 import socket, uvicorn
