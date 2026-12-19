@@ -18,9 +18,7 @@ import {
   isReportsUnavailable,
   REPORTS_UNAVAILABLE_NOTICE,
   resolveRestrictionTargetLabel,
-  scheduleStatusMessage,
   stripDuplicateReportsNotice,
-  summarizeScheduleStatus,
 } from '../schedule';
 import { describeAppliedRouteConditions } from '../segmentSelection';
 
@@ -149,6 +147,7 @@ export default function RoutePanel({
   const reportsUnavailable = blocksUnavailable || isReportsUnavailable(route, noRouteInfo);
   const noRouteMessage = stripDuplicateReportsNotice(noRouteInfo?.message, reportsUnavailable);
   const hasControlNotice = Boolean(route?.exception_notice || bypassedReasons.length);
+  const showChatNotices = reportsUnavailable || (searched && (!route || hasControlNotice));
   const selectedPendingCandidate = getSelectedPendingCandidate(pendingReport);
   const pendingDuplicateBlock = selectedPendingCandidate
     ? hasDuplicateActiveReport(activeBlocks, selectedPendingCandidate)
@@ -278,17 +277,6 @@ export default function RoutePanel({
   };
   const notices = (
     <>
-      {route && (
-        <section className="sidebar-card schedule-status-card" role="status" aria-label="시간대별 통제">
-          <div className="schedule-status-head">
-            <span className="schedule-status-icon" aria-hidden="true">◷</span>
-            <strong>시간대별 통제</strong>
-          </div>
-          <p className="schedule-status">
-            {scheduleStatusMessage(summarizeScheduleStatus(route.edges))}
-          </p>
-        </section>
-      )}
       {reportsUnavailable && (
         <div
           className="reports-unavailable-notice"
@@ -766,7 +754,7 @@ export default function RoutePanel({
               </button>
             </div>
           )}
-          {(searched || reportsUnavailable) && (
+          {showChatNotices && (
             <div className="chat-notices">
               {searched && !route && <strong>이동 가능한 경로 없음</strong>}
               {searched ? (
