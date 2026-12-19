@@ -243,7 +243,7 @@ export default function CampusExperience() {
     const vh = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.height : h;
     return { width: w, height: h, visualHeight: vh };
   });
-  const [sheetSnap, setSheetSnap] = useState('default');
+  const [sheetSnap, setSheetSnap] = useState(null);
   const [mobileChatInputFocused, setMobileChatInputFocused] = useState(false);
   const chatBottomRef = useRef(null);
 
@@ -352,7 +352,7 @@ export default function CampusExperience() {
     clear();
   };
 
-  function displayRoute(result, source, { alternativeMeta = null } = {}) {
+  function displayRoute(result, source, { alternativeMeta = null, preserveSheet = false } = {}) {
     briefingRequest.current?.abort();
     briefingRequest.current = null;
     alternativeRequestRef.current?.abort();
@@ -372,10 +372,12 @@ export default function CampusExperience() {
       setRoute(null);
       setActiveAlternativeMeta(null);
       setNoRouteInfo(result && typeof result === 'object' ? { ...result, source } : null);
+      if (isMobile) setSheetSnap('expanded');
       setEditingRoute(false);
       return;
     }
     const nodes = result.nodes.map((node) => ({ ...byId[node.id], ...node }));
+    if (!preserveSheet) setSheetSnap(null);
     const edges = result.edges || [];
     const briefing = normalizeBriefing(result.briefing);
     setNoRouteInfo(null);
@@ -485,7 +487,7 @@ export default function CampusExperience() {
         return false;
       }
       invalidatePendingChatReport();
-      displayRoute(result, routeRef.current?.source || 'search');
+      displayRoute(result, routeRef.current?.source || 'search', { preserveSheet: reason === 'sync' });
       if (reason === 'sync') {
         setReportFeedback('실시간 통제 제보가 반영되어 경로를 다시 탐색했습니다.');
       }
@@ -698,13 +700,14 @@ export default function CampusExperience() {
     setSelected(null);
     if (segment.edgeIds.length === 1) {
       setChooserSegmentId(null);
-      setPendingExcludedIds((prev) => toggleEdgeId(prev, segment.edgeIds[0]));
+      handleTogglePendingEdge(segment.edgeIds[0]);
       return;
     }
     setChooserSegmentId((prev) => (prev === segment.id ? null : segment.id));
   }
 
   function handleTogglePendingEdge(edgeId) {
+    if (isMobile && !sheetSnap) setSheetSnap('collapsed');
     setPendingExcludedIds((prev) => toggleEdgeId(prev, edgeId));
   }
 
@@ -934,7 +937,6 @@ export default function CampusExperience() {
         setMode(strictCond.mode);
         setIndoorAvoidStairs(strictCond.indoorAvoidStairs);
         displayRoute(normalized.route, source);
-        if (isMobile) setSheetSnap('default');
         return;
       }
 
@@ -1068,7 +1070,6 @@ export default function CampusExperience() {
           includes_stairs: candidate.includes_stairs,
         },
       });
-      if (isMobile) setSheetSnap('default');
     } catch (error) {
       if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
         setRouteError(
@@ -1108,7 +1109,6 @@ export default function CampusExperience() {
       });
       if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
       displayRoute(result, 'search');
-      if (isMobile) setSheetSnap('default');
     } catch (error) {
       if (!controller.signal.aborted && !isStaleRevision(revision, routeRevision.current)) {
         setRouteError(
@@ -1713,20 +1713,6 @@ export default function CampusExperience() {
     </div>
   ) : null;
 
-  const mobileSheetTopSlot =
-    isMobile && (showExclusionBar || timelineItems.length > 0) ? (
-      <>
-        {exclusionBarNode}
-        {timelineItems.length > 0 && (
-          <PortalTimeline
-            items={timelineItems}
-            activeKey={activePortalKey}
-            onSelect={handleSelectTimelineItem}
-          />
-        )}
-      </>
-    ) : null;
-
   const mobileSheetSummary =
     panelMode === 'chatbot'
       ? '단길 AI 챗봇'
@@ -1737,7 +1723,7 @@ export default function CampusExperience() {
   const handlePanelModeChange = (nextMode) => {
     setPanelMode(nextMode);
     if (isMobile && sheetSnap === 'collapsed') {
-      setSheetSnap('default');
+      setSheetSnap('expanded');
     }
   };
 
@@ -1748,11 +1734,13 @@ export default function CampusExperience() {
     >
       <div className="map-workspace">
         {isMobile && (
-          <div className="mobile-floating-search" role="region" aria-label="모바일 상단 경로 검색">
+          <div className="mobile-floating-search" role="region" aria-label="모바일 상단 경로 검색" inert={sheetSnap === 'expanded'}>
             <button
               type="button"
               className="mobile-search-trigger"
               aria-label="경로 검색 열기"
+              aria-expanded={Boolean(sheetSnap)}
+              aria-controls="mobile-route-sheet"
               onClick={() => {
                 setPanelMode('manual');
                 setEditingRoute(true);
@@ -1782,6 +1770,8 @@ export default function CampusExperience() {
                   setStart(end);
                   setEnd(start);
                   clear();
+                  setPanelMode('manual');
+                  setSheetSnap('expanded');
                 }}
               >
                 ⇄
@@ -1819,7 +1809,7 @@ export default function CampusExperience() {
           isLandscape={isLandscape}
           keyboardOpen={keyboardOpen}
           summaryText={mobileSheetSummary}
-          topSlot={mobileSheetTopSlot}
+          topSlot={isMobile && sheetSnap ? exclusionBarNode : null}
         >
           <RoutePanel
             {...{
@@ -1906,7 +1896,7 @@ export default function CampusExperience() {
             }}
           />
         </BottomSheet>
-        <main className="map-panel">
+        <main className="map-panel" inert={isMobile && sheetSnap === 'expanded'}>
           <div className="map-toolbar">
             <div className="map-toolbar-title">
               <i aria-hidden="true" />
@@ -1983,6 +1973,7 @@ export default function CampusExperience() {
           >
             {live ? (
               <LiveMap
+                isMobile={isMobile}
                 exceptionColor={ROUTE_EXCEPTION_COLOR}
                 routeColor={ROUTE_COLOR}
                 activeItem={activeTimelineItem}
@@ -2829,9 +2820,9 @@ export default function CampusExperience() {
                 </ul>
               </section>
             )}
-            {!isMobile && (showExclusionBar || timelineItems.length > 0) && (
+            {(!isMobile || !sheetSnap) && (timelineItems.length > 0 || (!isMobile && showExclusionBar)) && (
               <div className="map-bottom-dock">
-                {exclusionBarNode}
+                {!isMobile && exclusionBarNode}
                 <PortalTimeline
                   items={timelineItems}
                   activeKey={activePortalKey}

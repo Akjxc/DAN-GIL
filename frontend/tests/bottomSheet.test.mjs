@@ -63,26 +63,25 @@ test('resolveSnapFromDrag handles gentle drag, fast flick, and double-step drag'
   );
 });
 
-test('getSheetHeightPx respects portrait, landscape, keyboard-open, and top-clearance bounds', () => {
+test('expanded search fills the visual viewport in portrait, landscape and with the keyboard open', () => {
   const collapsed = getSheetHeightPx('collapsed', 844);
   const def = getSheetHeightPx('default', 844);
   const expanded = getSheetHeightPx('expanded', 844);
   assert.ok(collapsed < def && def < expanded);
-  assert.ok(expanded <= 844 - 72);
+  assert.equal(expanded, 844);
 
-  // Landscape stays inside viewport minus top bar clearance
   const landscapeExpanded = getSheetHeightPx('expanded', 360, { isLandscape: true });
-  assert.ok(landscapeExpanded <= 360 - 72);
-  assert.ok(landscapeExpanded >= 200);
+  assert.equal(landscapeExpanded, 360);
 
   // Keyboard open fits within reduced visualViewport height
   const kbExpanded = getSheetHeightPx('expanded', 420, { keyboardOpen: true });
-  assert.ok(kbExpanded <= 420 - 72);
-  assert.ok(kbExpanded >= 200);
+  assert.equal(kbExpanded, 420);
+  assert.equal(getSheetHeightPx('expanded', 210, { keyboardOpen: true }), 210);
 
   // Clamp drag height keeps sheet inside usable bounds
   assert.equal(clampDragHeightPx(10, 844), 88);
-  assert.equal(clampDragHeightPx(2000, 844), 844 - 68);
+  assert.equal(clampDragHeightPx(2000, 844), 844);
+  assert.equal(clampDragHeightPx(840, 844), 840);
 });
 
 test('detectKeyboardOpen identifies significant visualViewport height reduction', () => {

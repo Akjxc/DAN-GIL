@@ -84,6 +84,7 @@ function createBadgeElement(badge, onBadgeClick) {
 }
 
 export default function LiveMap({
+  isMobile,
   route,
   routeNames,
   edgeNames = {},
@@ -126,7 +127,6 @@ export default function LiveMap({
       .then((m) => {
         if (cancelled || !el.current) return;
         const instance = new m.Map(el.current, { center: new m.LatLng(37.3214, 127.1276), level: 3 });
-        instance.addControl(new m.ZoomControl(), m.ControlPosition.RIGHT);
         kakaoMaps = m;
         mapInstance = instance;
         if (m.event?.addListener) {
@@ -152,6 +152,14 @@ export default function LiveMap({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!map || isMobile) return;
+    const { m, instance } = map;
+    const control = new m.ZoomControl();
+    instance.addControl(control, m.ControlPosition.RIGHT);
+    return () => instance.removeControl(control);
+  }, [map, isMobile]);
 
   useEffect(() => {
     if (!map) return;
