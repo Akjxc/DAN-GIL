@@ -243,7 +243,7 @@ export default function CampusExperience() {
     const vh = typeof window !== 'undefined' && window.visualViewport ? window.visualViewport.height : h;
     return { width: w, height: h, visualHeight: vh };
   });
-  const [sheetSnap, setSheetSnap] = useState(null);
+  const [sheetMode, setSheetMode] = useState(null);
   const [mobileChatInputFocused, setMobileChatInputFocused] = useState(false);
   const chatBottomRef = useRef(null);
 
@@ -269,7 +269,6 @@ export default function CampusExperience() {
   }, []);
 
   const isMobile = isMobileWidth(viewport.width);
-  const isLandscape = viewport.width > viewport.height;
   const keyboardOpen =
     isMobile &&
     (detectKeyboardOpen(viewport.height, viewport.visualHeight) || mobileChatInputFocused);
@@ -372,12 +371,12 @@ export default function CampusExperience() {
       setRoute(null);
       setActiveAlternativeMeta(null);
       setNoRouteInfo(result && typeof result === 'object' ? { ...result, source } : null);
-      if (isMobile) setSheetSnap('expanded');
+      if (isMobile) setSheetMode('search');
       setEditingRoute(false);
       return;
     }
     const nodes = result.nodes.map((node) => ({ ...byId[node.id], ...node }));
-    if (!preserveSheet) setSheetSnap(null);
+    if (!preserveSheet) setSheetMode(null);
     const edges = result.edges || [];
     const briefing = normalizeBriefing(result.briefing);
     setNoRouteInfo(null);
@@ -707,7 +706,7 @@ export default function CampusExperience() {
   }
 
   function handleTogglePendingEdge(edgeId) {
-    if (isMobile && !sheetSnap) setSheetSnap('collapsed');
+    if (isMobile && !sheetMode) setSheetMode('exclusions');
     setPendingExcludedIds((prev) => toggleEdgeId(prev, edgeId));
   }
 
@@ -1720,13 +1719,6 @@ export default function CampusExperience() {
         ? `${startLabel} → ${endLabel}`
         : '출발지 · 도착지 검색';
 
-  const handlePanelModeChange = (nextMode) => {
-    setPanelMode(nextMode);
-    if (isMobile && sheetSnap === 'collapsed') {
-      setSheetSnap('expanded');
-    }
-  };
-
   return (
     <div
       className={`experience${isMobile ? ' is-mobile-layout' : ''}${keyboardOpen ? ' is-keyboard-open' : ''}`}
@@ -1734,17 +1726,17 @@ export default function CampusExperience() {
     >
       <div className="map-workspace">
         {isMobile && (
-          <div className="mobile-floating-search" role="region" aria-label="모바일 상단 경로 검색" inert={sheetSnap === 'expanded'}>
+          <div className="mobile-floating-search" role="region" aria-label="모바일 상단 경로 검색" inert={sheetMode === 'search'}>
             <button
               type="button"
               className="mobile-search-trigger"
               aria-label="경로 검색 열기"
-              aria-expanded={Boolean(sheetSnap)}
+              aria-expanded={sheetMode === 'search'}
               aria-controls="mobile-route-sheet"
               onClick={() => {
                 setPanelMode('manual');
                 setEditingRoute(true);
-                setSheetSnap('expanded');
+                setSheetMode('search');
               }}
             >
               <span className="mobile-search-icon" aria-hidden="true">⌕</span>
@@ -1771,7 +1763,7 @@ export default function CampusExperience() {
                   setEnd(start);
                   clear();
                   setPanelMode('manual');
-                  setSheetSnap('expanded');
+                  setSheetMode('search');
                 }}
               >
                 ⇄
@@ -1803,19 +1795,16 @@ export default function CampusExperience() {
         )}
         <BottomSheet
           isMobile={isMobile}
-          snap={sheetSnap}
-          onSnapChange={setSheetSnap}
-          viewportHeight={effectiveMobileHeight}
-          isLandscape={isLandscape}
-          keyboardOpen={keyboardOpen}
+          mode={sheetMode}
+          onClose={() => setSheetMode(null)}
           summaryText={mobileSheetSummary}
-          topSlot={isMobile && sheetSnap ? exclusionBarNode : null}
+          topSlot={isMobile && sheetMode ? exclusionBarNode : null}
         >
           <RoutePanel
             {...{
               departure,
               panelMode,
-              setPanelMode: handlePanelModeChange,
+              setPanelMode,
               start,
               end,
               routePlaces,
@@ -1850,7 +1839,7 @@ export default function CampusExperience() {
               onChatInputFocus: () => {
                 if (isMobile) {
                   setMobileChatInputFocused(true);
-                  setSheetSnap('expanded');
+                  setSheetMode('search');
                 }
               },
               onChatInputBlur: () => {
@@ -1896,7 +1885,7 @@ export default function CampusExperience() {
             }}
           />
         </BottomSheet>
-        <main className="map-panel" inert={isMobile && sheetSnap === 'expanded'}>
+        <main className="map-panel" inert={isMobile && sheetMode === 'search'}>
           <div className="map-toolbar">
             <div className="map-toolbar-title">
               <i aria-hidden="true" />
@@ -2820,7 +2809,7 @@ export default function CampusExperience() {
                 </ul>
               </section>
             )}
-            {(!isMobile || !sheetSnap) && (timelineItems.length > 0 || (!isMobile && showExclusionBar)) && (
+            {(!isMobile || !sheetMode) && (timelineItems.length > 0 || (!isMobile && showExclusionBar)) && (
               <div className="map-bottom-dock">
                 {!isMobile && exclusionBarNode}
                 <PortalTimeline
