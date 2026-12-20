@@ -4163,6 +4163,12 @@ a {
   .map-schedule-status .map-schedule-label {
     display: none;
   }
+
+  .map-toolbar .report-open-btn,
+  .map-toolbar .report-history-btn {
+    padding: 5px 8px;
+    font-size: 11px;
+  }
 }
 
 @media (max-width: 768px) and (max-height: 460px) {
@@ -4179,5 +4185,510 @@ a {
   .applied-condition-chip {
     padding: 1px 6px;
     font-size: 10px;
+  }
+}
+
+/* 24h Report History Toolbar Button & Floating Popover */
+.map-toolbar .report-history-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.map-toolbar .report-history-btn:hover,
+.map-toolbar .report-history-btn.is-open {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+.report-history-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.report-history-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #334155;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.map-toolbar .report-history-btn.is-open .report-history-count {
+  background: #1d4ed8;
+}
+
+.mobile-icon-btn.report-history {
+  color: #334155;
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+
+.mobile-icon-btn.report-history.is-open {
+  color: #1d4ed8;
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.mobile-report-history-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #334155;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+}
+
+.report-history-popover {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 42;
+  width: min(350px, calc(100% - 28px));
+  max-height: min(460px, calc(100% - 28px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+  overflow: hidden;
+}
+
+.report-history-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+  background: #f8fafc;
+}
+
+.report-history-header h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.report-history-header p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.report-history-close {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.report-history-close:hover {
+  background: #e2e8f0;
+  color: var(--text);
+}
+
+.report-history-empty {
+  margin: 0;
+  padding: 20px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.report-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.report-history-item {
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.report-history-item.is-active {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.report-history-item.is-advisory {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.report-history-item.is-resolved {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+
+.report-history-item-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.report-history-item-head strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.report-history-timing {
+  font-size: 10.5px;
+  color: #475569;
+  line-height: 1.4;
+}
+
+.report-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.report-history-action-btn,
+.block-detail-action-btn {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.report-history-action-btn:hover,
+.block-detail-action-btn:hover {
+  background: #f1f5f9;
+}
+
+.report-history-action-btn.is-resolve,
+.block-detail-action-btn.is-resolve {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+  color: #0f766e;
+}
+
+.report-history-action-btn.is-resolve:hover,
+.block-detail-action-btn.is-resolve:hover {
+  background: #ccfbf1;
+}
+
+.report-history-action-btn.is-chat,
+.block-detail-action-btn.is-chat {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.report-history-action-btn.is-chat:hover,
+.block-detail-action-btn.is-chat:hover {
+  background: #dbeafe;
+}
+
+/* Report Phase Pills (Active / Advisory / Resolved) */
+.report-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.report-phase-pill.is-active {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+.report-phase-pill.is-advisory {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+
+.report-phase-pill.is-resolved {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.block-reason-pill.is-advisory {
+  background: #b45309;
+}
+
+.block-reason-pill.is-resolved {
+  background: #64748b;
+}
+
+/* Advisory Map Markers (Kakao + SVG) */
+.kakao-block-marker.is-advisory {
+  background: #b45309;
+  box-shadow: 0 5px 14px rgba(180, 83, 9, 0.30);
+}
+
+.kakao-block-marker.is-advisory:hover,
+.kakao-block-marker.is-advisory:focus-visible {
+  background: #92400e;
+}
+
+.kakao-block-marker.is-advisory .kakao-block-sub {
+  color: #fef3c7;
+}
+
+.svg-block-marker.is-advisory .svg-block-marker-sub {
+  fill: #fef3c7;
+}
+
+/* Block Detail Card Advisory & Actions */
+.block-detail-card.is-advisory {
+  border-color: #fcd34d;
+}
+
+.block-detail-card .eyebrow.advisory {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #b45309;
+  margin-bottom: 4px;
+}
+
+.block-detail-list li.is-advisory {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.block-detail-list li.is-advisory small {
+  color: #92400e;
+}
+
+.block-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+/* Report Dialog Mode Tabs & Resolve Mode */
+.report-dialog-eyebrow.is-resolve {
+  color: #0f766e;
+}
+
+.report-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 11px;
+  background: #f1f5f9;
+  margin-bottom: 12px;
+}
+
+.report-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  background: transparent;
+}
+
+.report-mode-tab.is-active {
+  background: #ffffff;
+  color: #b91c1c;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+}
+
+.report-mode-tab.is-resolve.is-active {
+  color: #0f766e;
+}
+
+.report-mode-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ccfbf1;
+  color: #0f766e;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.report-resolve-empty {
+  padding: 14px 12px;
+  border-radius: 10px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.report-submit-btn.is-resolve {
+  background: #0f766e;
+}
+
+.report-submit-btn.is-resolve:hover:not(:disabled) {
+  background: #115e59;
+}
+
+/* Chatbot Resolve Confirmation Card */
+.chat-resolve-card {
+  margin: 4px 0 12px 32px;
+  padding: 12px;
+  border: 1px solid #99f6e4;
+  border-radius: 12px;
+  background: #f0fdfa;
+  box-shadow: 0 2px 8px rgba(15, 118, 110, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-resolve-card.is-emphasized {
+  border-color: #0f766e;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.18);
+}
+
+.chat-resolve-card-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.chat-resolve-card-header strong {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chat-resolve-status-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: #0f766e;
+  background: #ccfbf1;
+  border: 1px solid #5eead4;
+  border-radius: 999px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.chat-resolve-selected-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+}
+
+.chat-resolve-phase-tag {
+  font-size: 10px;
+  font-weight: 800;
+  border-radius: 6px;
+  padding: 2px 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chat-resolve-phase-tag.is-active {
+  color: #b91c1c;
+  background: #fee2e2;
+}
+
+.chat-resolve-phase-tag.is-advisory {
+  color: #92400e;
+  background: #fef3c7;
+}
+
+.chat-report-candidate-option.is-resolve.is-selected {
+  border-color: #0f766e;
+  background: #ccfbf1;
+}
+
+.chat-report-candidate-option.is-resolve.is-selected .candidate-radio-dot {
+  border-color: #0f766e;
+  background: #0f766e;
+}
+
+.chat-report-btn.resolve-confirm {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.chat-report-btn.resolve-confirm:hover:not(:disabled) {
+  background: #115e59;
+}
+
+@media (max-width: 768px) {
+  .report-history-popover {
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    width: auto;
+    top: calc(max(10px, env(safe-area-inset-top)) + 64px);
+    max-height: calc(100% - 140px);
+    z-index: 48;
+  }
+
+  .mobile-icon-btn {
+    min-width: 32px;
+    padding: 0 7px;
   }
 }

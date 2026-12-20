@@ -9,13 +9,15 @@ import json
 import logging
 import math
 import re
+from collections import Counter
+from itertools import islice
 from typing import Annotated, Callable, Literal
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from backend.briefing import Briefing
 from backend.metrics import EdgeMeasurements, RouteMetrics, route_metrics
-from backend.reports import UNVERIFIED, ReportRequest, StoreUnavailable, get_store, reports_disabled
+from backend.reports import UNVERIFIED, Report, ReportRequest, StoreUnavailable, get_store, reports_disabled
 from backend.restrictions import Restriction, active_restrictions, affected_reasons, blocked_view, schedule_status, seoul_time
 
 logger = logging.getLogger(__name__)
@@ -78,6 +80,7 @@ class RouteEdge(EdgeMeasurements, StrictModel):
 
 
 class RouteResult(StrictModel):
+    excluded_edge_ids: list[Text] = Field(default_factory=list)
     alternative_request: FindRouteArgs | None = None
     briefing: Briefing | None = None
     metrics: RouteMetrics | None = None
@@ -112,6 +115,102 @@ class RouteResult(StrictModel):
         return self
 
 
+class ListRecentReportsArgs(StrictModel):
+    pass
+
+
+class SearchAvoidTargetsArgs(StrictModel):
+    query: Text
+
+
+class ProposeResolveArgs(StrictModel):
+    query: Text = Field(description="현재 발화에 있는 장소 표현을 그대로 복사하세요. ID를 생성하지 마세요.")
+    reason: Literal["폐쇄", "고장", "공사", "침수"] | None = None
+
+
+class ResolveCandidate(StrictModel):
+    id: Text
+    target_type: Literal["node", "edge"]
+    target_id: Text
+    reason: Literal["폐쇄", "고장", "공사", "침수"]
+    label: Text
+    status: Literal["active", "advisory"]
+    reported_at: AwareDatetime
+    expires_at: AwareDatetime
+    retained_until: AwareDatetime
+
+
+RECOVERY = r"괜찮|고쳐|수리|복구|정상|풀렸|풀림|열렸|열림|해제|끝났|끝남|통행가능|이용가능|운행재개|다시되|다시돼"
+
+
+def avoid_targets(graph, query=None):
+    """Share graph labels and target matching across history, avoidance and recovery."""
+    from backend.routing import canonicalize_place_text, search_places
+
+    if query is None:
+        nodes = graph.nodes
+        term = None
+    else:
+        term = canonicalize_place_text(query.replace("통로", "복도"))
+        nodes = ([query] if query in graph else
+                 [p["id"] for p in search_places(query.replace("통로", "복도"), graph=graph)["matches"]])
+    for node in nodes:
+        yield dict(target_type="node", target_id=node, label=graph.nodes[node]["name"],
+                   avoid_edge_ids=[data["id"] for data in graph[node].values()])
+    counts = Counter(data.get("name") for _, _, data in graph.edges(data=True))
+    for u, v, data in graph.edges(data=True):
+        name = data.get("name") or ""
+        endpoints = f"{graph.nodes[u]['name']} ↔ {graph.nodes[v]['name']}"
+        if query is not None and query != data["id"] and u not in nodes and v not in nodes:
+            if not term or not any(term in canonicalize_place_text(label)
+                                   for label in (name, graph.nodes[u]["name"], graph.nodes[v]["name"])):
+                continue
+        label = name or endpoints
+        if name and counts[name] > 1:
+            label = f"{name} ({endpoints})"
+        yield dict(target_type="edge", target_id=data["id"], label=label, avoid_edge_ids=[data["id"]])
+
+
+def list_recent_reports(graph):
+    if reports_disabled():
+        return {"reports_available": False, "reports": []}
+    reports = get_store().recent()
+    targets = {(t["target_type"], t["target_id"]): t for t in avoid_targets(graph)}
+    items = []
+    for report in reports:
+        target = targets.get((report.target_type, report.target_id))
+        if target is None:
+            raise StoreUnavailable
+        items.append({**report.model_dump(mode="json"), **target})
+    return {"reports_available": True, "reports": items}
+
+
+def resolve_candidates(message: str, args: ProposeResolveArgs, recent_reports: list[Report],
+                       graph=None) -> list[ResolveCandidate]:
+    from backend.routing import canonicalize_place_text, load_graph
+
+    text = re.sub(r"\s+", "", message)
+    query = re.sub(r"\s+", "", args.query)
+    if (re.search(r"[?？]|맞아|인가|일까|나요|는지|니[.!]*$|취소|아니|않|아냐|아직|안고쳐|안풀렸|안열렸|막혔|막혀|고장났"
+                  r"|수리중|복구중|수리예정|복구예정|안돼|안되", text)
+            or not re.search(RECOVERY, text)):
+        return []
+    canonical = canonicalize_place_text(query)
+    raw = re.search((r"(?<!\d)" if query[:1].isdigit() else "") + re.escape(query), text)
+    if not raw and not (canonical and canonical in canonicalize_place_text(text)):
+        return []
+    if graph is None:
+        graph = load_graph()
+    labels = {(t["target_type"], t["target_id"]): t["label"] for t in avoid_targets(graph, args.query)}
+    candidates = []
+    for report in recent_reports:
+        label = labels.get((report.target_type, report.target_id))
+        if (label and report.resolved_at is None and report.status in ("active", "advisory")
+                and (args.reason is None or args.reason == report.reason)):
+            candidates.append(ResolveCandidate(**report.model_dump(exclude={"resolved_at"}), label=label))
+    return sorted(candidates, key=lambda c: (c.status == "active", c.reported_at), reverse=True)
+
+
 class ProposeReportArgs(StrictModel):
     query: Text = Field(description="현재 발화에 있는 장소 표현을 그대로 복사하세요. ID를 생성하지 마세요.")
     reason: Literal["폐쇄", "고장", "공사", "침수"]
@@ -137,7 +236,7 @@ def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: lis
         return []
     evidence = {"폐쇄": r"막혔|막힘|막혀|폐쇄|통제|차단|통행불가",
                 "고장": r"고장|작동안|멈췄", "침수": r"침수|물에잠", "공사": "공사"}
-    if not re.search(evidence[args.reason], text):
+    if re.search(RECOVERY, text) or not re.search(evidence[args.reason], text):
         return []
     graph = load_graph()
     route = set(route_edge_ids)
@@ -172,10 +271,15 @@ def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: lis
 
 
 ARGUMENT_MODELS = {
+    "list_recent_reports": ListRecentReportsArgs,
+    "search_avoid_targets": SearchAvoidTargetsArgs,
     "search_places": SearchPlacesArgs,
     "find_route": FindRouteArgs,
 }
 DESCRIPTIONS = {
+    "list_recent_reports": "최근 24시간 제보의 상태와 개인 회피용 구간 ID를 조회합니다.",
+    "search_avoid_targets": "장소·시설·통로 이름으로 개인 회피용 구간 ID를 조회합니다.",
+    "propose_resolve": "현재 사용자가 복구 사실을 알릴 때만 해제 후보를 조회합니다. 해제하지 않습니다.",
     "propose_report": "현재 사용자가 통행 장애를 알릴 때만 장소와 사유로 제보 후보를 조회합니다. 저장하지 않습니다.",
     "search_places": (
         "지도에서 선택 가능한 출입구와 주요 장소를 이름, 별칭, 층으로 검색합니다. "
@@ -204,7 +308,8 @@ TOOL_DECLARATIONS = [
         "description": DESCRIPTIONS[name],
         "parameters_json_schema": model.model_json_schema(),
     }
-    for name, model in {**ARGUMENT_MODELS, "propose_report": ProposeReportArgs}.items()
+    for name, model in {**ARGUMENT_MODELS, "propose_report": ProposeReportArgs,
+                        "propose_resolve": ProposeResolveArgs}.items()
 ]
 
 
@@ -243,6 +348,10 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
         graph = module.load_graph()
     if name == "search_places":
         return module.search_places(arguments["query"], graph=graph, endpoints_only=True)
+    if name == "list_recent_reports":
+        return list_recent_reports(graph)
+    if name == "search_avoid_targets":
+        return {"matches": list(islice(avoid_targets(graph, arguments["query"]), 20))}
     if name != "find_route":
         raise ValueError("Unknown routing tool")
     excluded_kinds = arguments["exclude_kinds"]
@@ -267,10 +376,12 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     except ValueError:
         return {"status": "invalid_request"}
 
+    excluded_ids = list(dict.fromkeys(arguments.get("excluded_edge_ids", [])))
+
     def no_route(message, *, search_failed=False):
         if not reports_available:
             message += " " + UNVERIFIED
-        result = {"status": "no_route", "metric": metric, "message": message,
+        result = {"status": "no_route", "excluded_edge_ids": excluded_ids, "metric": metric, "message": message,
                 "reports_available": reports_available,
                 "exclude_conditions": list(dict.fromkeys(excluded_conditions)),
                 "exclude_kinds": list(dict.fromkeys(excluded_kinds)),
@@ -280,7 +391,7 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
                 result["alternatives"] = []
                 for kind, label, path in module.find_alternatives(available, **route_args):
                     route = _route_result(module, graph, path, local, "cost", [], ["stair"],
-                                          reports_available, result["bypassed_reasons"])
+                                          reports_available, result["bypassed_reasons"], excluded_ids)
                     result["alternatives"].append({
                         "kind": kind, "label": label, "route": route,
                         "includes_stairs": route["metrics"]["stair_sections"] > 0,
@@ -318,11 +429,12 @@ def call_routing(name: str, arguments: dict, *, graph=None, restrictions=None) -
     except nx.NodeNotFound:
         return {"status": "invalid_request"}
     return _route_result(module, graph, path, local, metric, excluded_kinds, excluded_conditions,
-                         reports_available, affected_reasons(graph, blocks, solve), distance_m, outdoor_distance_m)
+                         reports_available, affected_reasons(graph, blocks, solve), excluded_ids,
+                         distance_m, outdoor_distance_m)
 
 
 def _route_result(module, graph, path, local, metric, excluded_kinds, excluded_conditions,
-                  reports_available, reasons, distance_m=None, outdoor_distance_m=None):
+                  reports_available, reasons, excluded_ids, distance_m=None, outdoor_distance_m=None):
     exception_kinds = ["outdoorPath"] if metric == "indoor_priority" else excluded_kinds
     exception_conditions = [] if metric == "indoor_priority" else excluded_conditions
     edges = []
@@ -334,7 +446,7 @@ def _route_result(module, graph, path, local, metric, excluded_kinds, excluded_c
         edges.append(edge)
     metrics = route_metrics(edges)
     return {
-        "status": "ok", "metric": metric, "bypassed_reasons": reasons,
+        "status": "ok", "excluded_edge_ids": excluded_ids, "metric": metric, "bypassed_reasons": reasons,
         "exclude_conditions": list(dict.fromkeys(excluded_conditions)),
         "exclude_kinds": list(dict.fromkeys(excluded_kinds)),
         "reports_available": reports_available,
@@ -393,7 +505,9 @@ class ToolExecutor:
     ):
         self.handlers = handlers
         self.current_location_resolver = current_location_resolver
+        self.known_avoid_edge_ids: set[str] = set()
         self.known_node_ids: set[str] = set()
+        self._started = False
         self.excluded_edge_ids: dict[str, None] = {}
         self.required_exclusions: tuple[set[str], set[str]] = (set(), set())
         self.allow_exceptions: bool | None = None
@@ -404,10 +518,19 @@ class ToolExecutor:
         if place is None:
             return None
         place = Place.model_validate(place)
+        self._started = True
         self.known_node_ids.add(place.id)
         return place
 
     def execute(self, name: str, arguments: dict) -> dict:
+        # Direct routing clients can pre-seed the complete graph before the first call.
+        # Never infer edge permissions from a chat's place searches or current location.
+        if not self._started and self.handlers is None and self.known_node_ids and name == "find_route":
+            from backend.routing import load_graph
+            graph = load_graph()
+            if self.known_node_ids == set(graph):
+                self.known_avoid_edge_ids.update(data["id"] for _, _, data in graph.edges(data=True))
+        self._started = True
         if name not in ARGUMENT_MODELS:
             return {"status": "error", "code": "unknown_tool"}
         try:
@@ -415,6 +538,8 @@ class ToolExecutor:
         except ValidationError:
             return {"status": "error", "code": "invalid_arguments"}
         if name == "find_route":
+            if not set(args.excluded_edge_ids) <= self.known_avoid_edge_ids | set(self.excluded_edge_ids):
+                return {"status": "error", "code": "search_avoid_targets_first"}
             if args.has_distance_conflict:
                 return {"status": "error", "code": "distance_with_exclusions"}
             if not {args.start_node_id, args.end_node_id} <= self.known_node_ids:
@@ -436,11 +561,16 @@ class ToolExecutor:
                 if handler is None:
                     raise RoutingNotReady
                 raw = handler(**args.model_dump(exclude_none=True))
+            if name in ("list_recent_reports", "search_avoid_targets"):
+                items = raw["reports" if name == "list_recent_reports" else "matches"]
+                self.known_avoid_edge_ids.update({edge for item in items for edge in item["avoid_edge_ids"]})
+                return raw
             if name == "search_places":
                 result = SearchResult.model_validate(raw)
                 self.known_node_ids.update(place.id for place in result.matches)
             else:
                 result = RouteResult.model_validate(raw)
+                result.excluded_edge_ids = list(self.excluded_edge_ids)
                 if result.status == "ok":
                     if (result.nodes[0].id, result.nodes[-1].id) != (
                         args.start_node_id, args.end_node_id

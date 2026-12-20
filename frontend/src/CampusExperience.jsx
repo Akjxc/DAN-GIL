@@ -26,16 +26,21 @@ import {
 } from './bottomSheet';
 import { buildPortals, hasCoordinates } from './portals';
 import {
+  applyResolvedReports,
   blockKey,
   BLOCKS_POLL_INTERVAL_MS,
+  buildDisambiguatedTargetLabels,
   filterActiveBlocks,
+  filterRetainedReports,
   findRelevantNewBlocks,
   formatExpiryTimeKst,
+  formatKstHm,
   formatRemainingMinutes,
   getBlockTrackingId,
   getNextExpiryDelayMs,
   groupBlockMarkers,
   mergeReportIntoBlocks,
+  resolveBlockTargetName,
 } from './reports';
 import {
   buildRouteConditionsSnapshot,
@@ -53,7 +58,7 @@ import {
 import { hasKakaoMapKey } from './services/mapService';
 import { requestEnrichedBriefing } from './services/briefingService';
 import { sendChatMessage } from './services/chatService';
-import { fetchActiveBlocks, submitReport } from './services/reportService';
+import { fetchActiveBlocks, resolveReport, submitReport } from './services/reportService';
 import {
   requestAllPlaces,
   requestPlaces,
@@ -88,11 +93,16 @@ import {
   buildCancelFeedbackText,
   buildGlobalReportSubmittedText,
   buildPendingReport,
+  buildPendingResolve,
   buildPersonalDetourFeedbackText,
+  buildResolveAffirmativePromptText,
+  buildResolveCancelFeedbackText,
+  buildResolveSubmittedText,
   classifyChatFollowup,
   doesChatAnswerIndicateUnavailable,
   formatChatBotMessage,
   selectPendingCandidate,
+  selectPendingResolveCandidate,
 } from './chatReportFlow';
 import {
   extractBypassedReasons,
@@ -151,19 +161,28 @@ export default function CampusExperience() {
   const [blocksUnavailable, setBlocksUnavailable] = useState(false);
   const [chatReportsUnavailable, setChatReportsUnavailable] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [reportDialogMode, setReportDialogMode] = useState('report');
   const [reportInitialTarget, setReportInitialTarget] = useState(null);
+  const [reportHistoryOpen, setReportHistoryOpen] = useState(false);
   const [selectedBlockMarkerKey, setSelectedBlockMarkerKey] = useState(null);
   const [reportFeedback, setReportFeedback] = useState('');
   const [pendingReport, setPendingReport] = useState(null);
+  const [pendingResolve, setPendingResolve] = useState(null);
+  const [resolveBusy, setResolveBusy] = useState(false);
   const lastRouteConditionsRef = useRef(null);
   const chatRequest = useRef(null);
   const chatSubmittingRef = useRef(false);
   const pendingChatLocationRef = useRef(null);
   const chatUserMessageSeqRef = useRef(0);
   const detourBusyRef = useRef(false);
+  const resolveBusyRef = useRef(false);
   const pendingReportSeqRef = useRef(0);
+  const pendingResolveSeqRef = useRef(0);
   const reportContextRevisionRef = useRef(0);
   const reportDialogSourceRef = useRef(null);
+  const reportHistoryPopoverRef = useRef(null);
+  const reportHistoryBtnRef = useRef(null);
+  const mobileReportHistoryBtnRef = useRef(null);
   const briefingRequest = useRef(null);
   const routeRequest = useRef(null);
   const alternativeRequestRef = useRef(null);
@@ -285,7 +304,7 @@ export default function CampusExperience() {
     if (panelMode === 'chatbot') {
       chatBottomRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [messages, busy, pendingReport, panelMode]);
+  }, [messages, busy, pendingReport, pendingResolve, panelMode]);
 
   const routeNames = useMemo(
     () => ({
@@ -307,6 +326,7 @@ export default function CampusExperience() {
   const invalidatePendingChatReport = useCallback(() => {
     reportContextRevisionRef.current += 1;
     setPendingReport(null);
+    setPendingResolve(null);
     if (reportDialogSourceRef.current?.source === 'chat') {
       reportDialogSourceRef.current = null;
       setReportDialogOpen(false);
@@ -425,20 +445,61 @@ export default function CampusExperience() {
     }
   }
 
+  const retainedReports = useMemo(
+    () => filterRetainedReports(rawBlocks, clockNow),
+    [rawBlocks, clockNow],
+  );
+
   const activeBlocks = useMemo(
     () => filterActiveBlocks(rawBlocks, clockNow),
     [rawBlocks, clockNow],
   );
 
+  const nodeDisambiguatedLabels = useMemo(
+    () => buildDisambiguatedTargetLabels(allNodes, 'node', allNodesById),
+    [],
+  );
+  const edgeDisambiguatedLabels = useMemo(
+    () => buildDisambiguatedTargetLabels(allEdges, 'edge', allNodesById),
+    [],
+  );
+
+  const getReportDisplayName = useCallback(
+    (report) => {
+      if (!report) return '';
+      const map = report.target_type === 'node' ? nodeDisambiguatedLabels : edgeDisambiguatedLabels;
+      const mapped = map.get(report.target_id);
+      if (mapped) return mapped;
+      const fallback = resolveBlockTargetName(report, {
+        nodesById: allNodesById,
+        edgesById: allEdgesById,
+      });
+      if (fallback && fallback !== report.target_id) return fallback;
+      return report.target_type === 'node' ? '캠퍼스 시설' : '캠퍼스 이동 구간';
+    },
+    [nodeDisambiguatedLabels, edgeDisambiguatedLabels],
+  );
+
   const { markers: blockMarkers } = useMemo(
     () =>
       groupBlockMarkers(
-        activeBlocks,
+        retainedReports,
         { nodesById: allNodesById, edgesById: allEdgesById, buildingAnchors },
         clockNow,
       ),
-    [activeBlocks, clockNow],
+    [retainedReports, clockNow],
   );
+
+  const markerByReportKey = useMemo(() => {
+    const map = new Map();
+    for (const marker of blockMarkers) {
+      for (const item of marker.items) {
+        if (item.id) map.set(item.id, marker);
+        map.set(blockKey(item), marker);
+      }
+    }
+    return map;
+  }, [blockMarkers]);
 
   const selectedBlockMarker = useMemo(
     () => blockMarkers.find((m) => m.key === selectedBlockMarkerKey) || null,
@@ -450,6 +511,34 @@ export default function CampusExperience() {
       setSelectedBlockMarkerKey(null);
     }
   }, [selectedBlockMarkerKey, selectedBlockMarker]);
+
+  useEffect(() => {
+    if (sheetMode === 'search') {
+      setReportHistoryOpen(false);
+    }
+  }, [sheetMode]);
+
+  useEffect(() => {
+    if (!reportHistoryOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setReportHistoryOpen(false);
+      }
+    };
+    const handlePointerDown = (event) => {
+      const target = event.target;
+      if (reportHistoryPopoverRef.current?.contains(target)) return;
+      if (reportHistoryBtnRef.current?.contains(target)) return;
+      if (mobileReportHistoryBtnRef.current?.contains(target)) return;
+      setReportHistoryOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [reportHistoryOpen]);
 
   const rerouteWithCurrentConditions = useCallback(async ({ reason = 'sync' } = {}) => {
     const conditions = lastRouteConditionsRef.current;
@@ -520,9 +609,10 @@ export default function CampusExperience() {
         const fetched = await fetchActiveBlocks(controller.signal);
         if (controller.signal.aborted || seq !== blocksSeqRef.current) return;
         const nowMs = Date.now();
-        const nextActive = filterActiveBlocks(fetched, nowMs);
+        const nextRetained = filterRetainedReports(fetched, nowMs);
+        const nextActive = filterActiveBlocks(nextRetained, nowMs);
         setClockNow(nowMs);
-        setRawBlocks(nextActive);
+        setRawBlocks(nextRetained);
         setBlocksUnavailable(false);
         setChatReportsUnavailable(false);
 
@@ -586,24 +676,69 @@ export default function CampusExperience() {
     };
   }, [refreshBlocks]);
 
-  // Client-side expiry guard: remove expired markers promptly and reconcile with server
+  // Client-side expiry guard: transition 2h active->advisory & purge 24h retained records promptly
   useEffect(() => {
-    const delay = getNextExpiryDelayMs(activeBlocks, Date.now());
+    const delay = getNextExpiryDelayMs(retainedReports, Date.now());
     if (delay == null) return undefined;
     const timerId = window.setTimeout(() => {
       setClockNow(Date.now());
       refreshBlocks({ allowAutoReroute: false });
     }, Math.min(delay, 2_147_483_647));
     return () => window.clearTimeout(timerId);
-  }, [activeBlocks, refreshBlocks]);
+  }, [retainedReports, refreshBlocks]);
 
-  const openReportDialog = (initialTarget = null, sourceMeta = null) => {
+  const openReportDialog = (initialTarget = null, sourceMeta = null, mode = 'report') => {
     setSelected(null);
     setSelectedBlockMarkerKey(null);
+    setReportHistoryOpen(false);
     reportDialogSourceRef.current = sourceMeta;
+    setReportDialogMode(mode === 'resolve' ? 'resolve' : 'report');
     setReportInitialTarget(initialTarget);
     setReportDialogOpen(true);
   };
+
+  function handleRequestChatExclusionForReport(report) {
+    const targetName = getReportDisplayName(report);
+    const promptText =
+      searchedRef.current && routeRef.current
+        ? `${targetName} 제외하고 현재 경로 다시 찾아줘`
+        : `${targetName} 제외하고 `;
+    setReportHistoryOpen(false);
+    setSelectedBlockMarkerKey(null);
+    setPanelMode('chatbot');
+    if (isMobile) {
+      setSheetMode('search');
+    }
+    setInput(promptText);
+    window.requestAnimationFrame(() => {
+      const textarea = document.getElementById('panel-question');
+      if (textarea && typeof textarea.focus === 'function') {
+        textarea.focus();
+        const len = promptText.length;
+        if (typeof textarea.setSelectionRange === 'function') {
+          textarea.setSelectionRange(len, len);
+        }
+      }
+    });
+  }
+
+  function handleFocusReportMarker(report) {
+    const marker = markerByReportKey.get(report.id) || markerByReportKey.get(blockKey(report));
+    if (!marker) return;
+    setReportHistoryOpen(false);
+    setSelected(null);
+    setSelectedBlockMarkerKey(marker.key);
+    const anchor = { latitude: marker.latitude, longitude: marker.longitude };
+    setFocusRequest((prev) => ({
+      key: `block-marker-${marker.key}`,
+      anchor,
+      nonce: (prev?.nonce || 0) + 1,
+    }));
+    if (!live && hasCoordinates(anchor)) {
+      pendingScrollAnchorRef.current = anchor;
+      if (zoom < 1.5) setZoom(1.5);
+    }
+  }
 
   async function handleSubmitReport(payload) {
     const dialogSource = reportDialogSourceRef.current;
@@ -641,7 +776,7 @@ export default function CampusExperience() {
     setReportDialogOpen(false);
     setReportInitialTarget(null);
     pendingChatLocationRef.current = null;
-    setReportFeedback('실시간 통제 제보가 등록되었습니다 (2시간 후 자동 만료).');
+    setReportFeedback('실시간 통제 제보가 등록되었습니다 (2시간 자동 제외, 24시간 참고 보관).');
 
     reportDialogSourceRef.current = null;
     if (dialogSource?.source === 'chat') {
@@ -664,6 +799,55 @@ export default function CampusExperience() {
       await rerouteWithCurrentConditions({ reason: 'submit' });
     }
     return created;
+  }
+
+  async function handleResolveReport(payload) {
+    let resolvedList;
+    try {
+      resolvedList = await resolveReport(payload);
+    } catch (error) {
+      if (error?.status === 503 || error?.code === 'reports_unavailable') {
+        setBlocksUnavailable(true);
+      }
+      throw error;
+    }
+
+    blocksRequestRef.current?.abort();
+    blocksRequestRef.current = null;
+    blocksSeqRef.current += 1;
+
+    const nowMs = Date.now();
+    const resolvedIds = new Set(resolvedList.map((r) => r.id).filter(Boolean));
+    const resolvedKeys = new Set(resolvedList.map((r) => blockKey(r)));
+
+    setClockNow(nowMs);
+    setRawBlocks((prev) => applyResolvedReports(prev, resolvedList, nowMs));
+    setBlocksUnavailable(false);
+    setChatReportsUnavailable(false);
+    setReportDialogOpen(false);
+    setReportInitialTarget(null);
+    reportDialogSourceRef.current = null;
+    setPendingResolve((prev) => {
+      if (!prev) return null;
+      const matchesResolved = prev.candidates.some(
+        (c) =>
+          resolvedIds.has(c.id) ||
+          resolvedKeys.has(
+            blockKey({
+              target_type: c.target_type,
+              target_id: c.target_id,
+              reason: c.reason,
+            }),
+          ),
+      );
+      return matchesResolved ? null : prev;
+    });
+    setReportFeedback('통제 해제 제보가 반영되었습니다.');
+
+    if (searchedRef.current) {
+      await rerouteWithCurrentConditions({ reason: 'resolve' });
+    }
+    return resolvedList;
   }
 
   const timelineItems = buildTimelineItems(route, routeNames);
@@ -1009,9 +1193,10 @@ export default function CampusExperience() {
         const fetchedBlocks = await fetchActiveBlocks(controller.signal);
         if (controller.signal.aborted || isStaleRevision(revision, routeRevision.current)) return;
         const nowMs = Date.now();
-        latestBlocks = filterActiveBlocks(fetchedBlocks, nowMs);
+        const nextRetained = filterRetainedReports(fetchedBlocks, nowMs);
+        latestBlocks = filterActiveBlocks(nextRetained, nowMs);
         setClockNow(nowMs);
-        setRawBlocks(latestBlocks);
+        setRawBlocks(nextRetained);
         setBlocksUnavailable(false);
         setChatReportsUnavailable(false);
       } catch (blockErr) {
@@ -1278,6 +1463,48 @@ export default function CampusExperience() {
     ]);
   }
 
+  function handleSelectPendingResolveCandidate(candidateKey) {
+    setPendingResolve((prev) => selectPendingResolveCandidate(prev, candidateKey));
+  }
+
+  function handleCancelPendingResolve() {
+    pendingChatLocationRef.current = null;
+    setPendingResolve(null);
+    setMessages((m) => [
+      ...m,
+      { role: 'bot', text: buildResolveCancelFeedbackText(), local: true },
+    ]);
+  }
+
+  async function handleConfirmResolveFromChat(candidate) {
+    if (!candidate || resolveBusyRef.current || routeBusy) return;
+    resolveBusyRef.current = true;
+    setResolveBusy(true);
+    try {
+      await handleResolveReport({
+        target_type: candidate.target_type,
+        target_id: candidate.target_id,
+        reason: candidate.reason,
+      });
+      setPendingResolve(null);
+      setMessages((m) => [
+        ...m,
+        {
+          role: 'bot',
+          text: buildResolveSubmittedText(candidate),
+          local: true,
+        },
+      ]);
+    } catch (error) {
+      const msg =
+        error?.message || '통제 해제 제보를 반영하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+      setMessages((m) => [...m, { role: 'bot', text: msg, local: true }]);
+    } finally {
+      resolveBusyRef.current = false;
+      setResolveBusy(false);
+    }
+  }
+
   function handleOpenGlobalReportFromChat(candidate) {
     if (!candidate) return;
     openReportDialog(
@@ -1417,8 +1644,8 @@ export default function CampusExperience() {
     event.preventDefault();
     if (!input.trim() || busy || chatSubmittingRef.current) return;
     const text = input.trim();
-    const followup = classifyChatFollowup(text, pendingReport);
-    if (followup === 'cancel') {
+    const reportFollowup = classifyChatFollowup(text, pendingReport);
+    if (reportFollowup === 'cancel') {
       setInput('');
       pendingChatLocationRef.current = null;
       setPendingReport(null);
@@ -1429,7 +1656,7 @@ export default function CampusExperience() {
       ]);
       return;
     }
-    if (followup === 'affirmative') {
+    if (reportFollowup === 'affirmative') {
       setInput('');
       setPendingReport((prev) =>
         prev ? { ...prev, promptCount: (prev.promptCount || 0) + 1 } : prev,
@@ -1438,6 +1665,31 @@ export default function CampusExperience() {
         ...m,
         { role: 'user', text, local: true },
         { role: 'bot', text: buildAffirmativePromptText(pendingReport), local: true },
+      ]);
+      return;
+    }
+
+    const resolveFollowup = classifyChatFollowup(text, pendingResolve);
+    if (resolveFollowup === 'cancel') {
+      setInput('');
+      pendingChatLocationRef.current = null;
+      setPendingResolve(null);
+      setMessages((m) => [
+        ...m,
+        { role: 'user', text, local: true },
+        { role: 'bot', text: buildResolveCancelFeedbackText(), local: true },
+      ]);
+      return;
+    }
+    if (resolveFollowup === 'affirmative') {
+      setInput('');
+      setPendingResolve((prev) =>
+        prev ? { ...prev, promptCount: (prev.promptCount || 0) + 1 } : prev,
+      );
+      setMessages((m) => [
+        ...m,
+        { role: 'user', text, local: true },
+        { role: 'bot', text: buildResolveAffirmativePromptText(pendingResolve), local: true },
       ]);
       return;
     }
@@ -1558,6 +1810,7 @@ export default function CampusExperience() {
       ]);
       if (answer.status === 'report_candidate' || answer.status === 'report_clarification') {
         pendingChatLocationRef.current = null;
+        setPendingResolve(null);
         pendingReportSeqRef.current += 1;
         const nextPending = buildPendingReport(answer, {
           id: `chat-report-${pendingReportSeqRef.current}`,
@@ -1565,9 +1818,34 @@ export default function CampusExperience() {
           edgesById: allEdgesById,
         });
         setPendingReport(nextPending);
+      } else if (answer.status === 'resolve_candidate' || answer.status === 'resolve_clarification') {
+        pendingChatLocationRef.current = null;
+        setPendingReport(null);
+        pendingResolveSeqRef.current += 1;
+        const nextPendingResolve = buildPendingResolve(answer, {
+          id: `chat-resolve-${pendingResolveSeqRef.current}`,
+          nodesById: allNodesById,
+          edgesById: allEdgesById,
+        });
+        setPendingResolve(nextPendingResolve);
       } else if (answer.status === 'route' && answer.route?.nodes?.length) {
         pendingChatLocationRef.current = null;
         setPendingReport(null);
+        setPendingResolve(null);
+        const rawChatExcluded = Array.isArray(answer.route?.excluded_edge_ids)
+          ? answer.route.excluded_edge_ids
+          : Array.isArray(answer.excluded_edge_ids)
+            ? answer.excluded_edge_ids
+            : [];
+        const validChatExcluded = rawChatExcluded.filter(
+          (id) => typeof id === 'string' && Object.hasOwn(allEdgesById, id),
+        );
+        const nextAppliedExcluded = validChatExcluded.length
+          ? mergeExcludedEdgeIds(appliedExcludedIdsRef.current, validChatExcluded)
+          : appliedExcludedIdsRef.current;
+        if (validChatExcluded.length) {
+          setAppliedExcludedIds(nextAppliedExcluded);
+        }
         const chatConditions = resolveChatRouteConditions(answer.route, {
           start,
           end,
@@ -1577,7 +1855,10 @@ export default function CampusExperience() {
           departure,
           departureAt,
         });
-        lastRouteConditionsRef.current = chatConditions;
+        lastRouteConditionsRef.current = {
+          ...chatConditions,
+          excludedEdgeIds: nextAppliedExcluded,
+        };
         clear();
         setStart(chatConditions.start);
         setEnd(chatConditions.end);
@@ -1606,10 +1887,40 @@ export default function CampusExperience() {
       } else if (answer.status === 'no_route') {
         pendingChatLocationRef.current = null;
         setPendingReport(null);
+        setPendingResolve(null);
+        const rawChatExcluded = Array.isArray(answer.route?.excluded_edge_ids)
+          ? answer.route.excluded_edge_ids
+          : Array.isArray(answer.excluded_edge_ids)
+            ? answer.excluded_edge_ids
+            : [];
+        const validChatExcluded = rawChatExcluded.filter(
+          (id) => typeof id === 'string' && Object.hasOwn(allEdgesById, id),
+        );
+        const nextAppliedExcluded = validChatExcluded.length
+          ? mergeExcludedEdgeIds(appliedExcludedIdsRef.current, validChatExcluded)
+          : appliedExcludedIdsRef.current;
+        if (validChatExcluded.length) {
+          setAppliedExcludedIds(nextAppliedExcluded);
+        }
         if (answer.alternative_request) {
-          lastRouteConditionsRef.current = buildStrictConditionsFromAlternativeRequest(
-            answer.alternative_request,
-            buildRouteConditionsSnapshot({
+          lastRouteConditionsRef.current = {
+            ...buildStrictConditionsFromAlternativeRequest(
+              answer.alternative_request,
+              buildRouteConditionsSnapshot({
+                start,
+                end,
+                mode,
+                indoorAvoidStairs,
+                avoid,
+                departure,
+                departureAt,
+              }),
+            ),
+            excludedEdgeIds: nextAppliedExcluded,
+          };
+        } else if (!lastRouteConditionsRef.current) {
+          lastRouteConditionsRef.current = {
+            ...buildRouteConditionsSnapshot({
               start,
               end,
               mode,
@@ -1618,23 +1929,20 @@ export default function CampusExperience() {
               departure,
               departureAt,
             }),
-          );
-        } else if (!lastRouteConditionsRef.current) {
-          lastRouteConditionsRef.current = buildRouteConditionsSnapshot({
-            start,
-            end,
-            mode,
-            indoorAvoidStairs,
-            avoid,
-            departure,
-            departureAt,
-          });
+            excludedEdgeIds: nextAppliedExcluded,
+          };
+        } else if (validChatExcluded.length) {
+          lastRouteConditionsRef.current = {
+            ...lastRouteConditionsRef.current,
+            excludedEdgeIds: nextAppliedExcluded,
+          };
         }
         clear();
         displayRoute(answer, 'chat');
       } else if (answer.status === 'reply') {
         pendingChatLocationRef.current = resolvedLocation || null;
         setPendingReport(null);
+        setPendingResolve(null);
       } else {
         pendingChatLocationRef.current = null;
       }
@@ -1780,6 +2088,25 @@ export default function CampusExperience() {
                   <span className="mobile-report-badge">{activeBlocks.length}</span>
                 )}
               </button>
+              <button
+                ref={mobileReportHistoryBtnRef}
+                type="button"
+                className={`mobile-icon-btn report-history${reportHistoryOpen ? ' is-open' : ''}`}
+                aria-label="최근 24시간 제보 기록 열기"
+                aria-expanded={reportHistoryOpen}
+                aria-controls="report-history-popover"
+                title="제보 기록 (24시간)"
+                onClick={() => {
+                  setSelected(null);
+                  setSelectedBlockMarkerKey(null);
+                  setReportHistoryOpen((prev) => !prev);
+                }}
+              >
+                <span aria-hidden="true">◷</span>
+                {retainedReports.length > 0 && (
+                  <span className="mobile-report-history-badge">{retainedReports.length}</span>
+                )}
+              </button>
               {!live && hasKakaoMapKey() && (
                 <button
                   type="button"
@@ -1836,6 +2163,11 @@ export default function CampusExperience() {
               onPersonalDetourFromChat: handlePersonalDetourFromChat,
               onOpenGlobalReportFromChat: handleOpenGlobalReportFromChat,
               onCancelPendingReport: handleCancelPendingReport,
+              pendingResolve,
+              resolveBusy,
+              onSelectPendingResolveCandidate: handleSelectPendingResolveCandidate,
+              onConfirmResolveFromChat: handleConfirmResolveFromChat,
+              onCancelPendingResolve: handleCancelPendingResolve,
               onChatInputFocus: () => {
                 if (isMobile) {
                   setMobileChatInputFocused(true);
@@ -1924,6 +2256,29 @@ export default function CampusExperience() {
                 {activeBlocks.length > 0 && (
                   <span className="report-active-count" aria-label={`활성 통제 ${activeBlocks.length}건`}>
                     {activeBlocks.length}
+                  </span>
+                )}
+              </button>
+              <button
+                ref={reportHistoryBtnRef}
+                type="button"
+                className={`report-history-btn${reportHistoryOpen ? ' is-open' : ''}`}
+                aria-expanded={reportHistoryOpen}
+                aria-controls="report-history-popover"
+                onClick={() => {
+                  setSelected(null);
+                  setSelectedBlockMarkerKey(null);
+                  setReportHistoryOpen((prev) => !prev);
+                }}
+              >
+                <span className="report-history-icon" aria-hidden="true">◷</span>
+                <span className="report-history-label">제보 기록</span>
+                {retainedReports.length > 0 && (
+                  <span
+                    className="report-history-count"
+                    aria-label={`최근 24시간 제보 ${retainedReports.length}건`}
+                  >
+                    {retainedReports.length}
                   </span>
                 )}
               </button>
@@ -2587,6 +2942,11 @@ export default function CampusExperience() {
                   {blockMarkers.map((marker) => {
                     const p = position(marker);
                     const isSelectedMarker = selectedBlockMarkerKey === marker.key;
+                    const isAdvisory = Boolean(marker.isAdvisoryOnly);
+                    const fillHex = isAdvisory ? '#b45309' : '#dc2626';
+                    const haloFill = isAdvisory
+                      ? 'rgba(180, 83, 9, 0.18)'
+                      : 'rgba(220, 38, 38, 0.16)';
                     const labelWidth = Math.max(
                       96,
                       Math.min(220, Array.from(marker.shortLabel).length * 9.6 + 34),
@@ -2599,10 +2959,11 @@ export default function CampusExperience() {
                         role="button"
                         tabIndex={0}
                         aria-label={marker.ariaLabel}
-                        className={`svg-block-marker${marker.isBuildingLevel ? ' is-building-level' : ''}${isSelectedMarker ? ' is-selected' : ''}`}
+                        className={`svg-block-marker${marker.isBuildingLevel ? ' is-building-level' : ''}${isAdvisory ? ' is-advisory' : ''}${isSelectedMarker ? ' is-selected' : ''}`}
                         data-block-marker-key={marker.key}
                         data-building-level={marker.isBuildingLevel ? 'true' : 'false'}
                         data-target-ids={marker.items.map((item) => item.target_id).join(',')}
+                        data-marker-phase={marker.hasActive ? 'active' : 'advisory'}
                         transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
                         onClick={() => {
                           setSelected(null);
@@ -2621,8 +2982,8 @@ export default function CampusExperience() {
                         }}
                       >
                         <title>{marker.ariaLabel}</title>
-                        <circle r="16" fill="rgba(220, 38, 38, 0.16)" />
-                        <circle r="7.5" fill="#dc2626" stroke="#ffffff" strokeWidth="2.2" />
+                        <circle r="16" fill={haloFill} />
+                        <circle r="7.5" fill={fillHex} stroke="#ffffff" strokeWidth="2.2" />
                         <g
                           transform={`translate(${-labelWidth / 2}, ${-(boxHeight + 14)})`}
                           filter="url(#pin-shadow)"
@@ -2633,7 +2994,7 @@ export default function CampusExperience() {
                             width={labelWidth}
                             height={boxHeight}
                             rx="11"
-                            fill="#dc2626"
+                            fill={fillHex}
                             stroke={isSelectedMarker ? '#172033' : '#ffffff'}
                             strokeWidth={isSelectedMarker ? '2' : '1.6'}
                           />
@@ -2818,11 +3179,117 @@ export default function CampusExperience() {
                 />
               </div>
             )}
+            {reportHistoryOpen && (
+              <section
+                ref={reportHistoryPopoverRef}
+                id="report-history-popover"
+                className="report-history-popover"
+                role="region"
+                aria-label="최근 24시간 제보 기록"
+              >
+                <div className="report-history-header">
+                  <div>
+                    <h3>최근 24시간 제보 기록</h3>
+                    <p>2시간 자동 제외 · 24시간 보관</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="report-history-close"
+                    aria-label="제보 기록 닫기"
+                    onClick={() => setReportHistoryOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                {retainedReports.length === 0 ? (
+                  <p className="report-history-empty" role="status">
+                    최근 24시간 내 등록된 통제 제보가 없습니다.
+                  </p>
+                ) : (
+                  <ul className="report-history-list">
+                    {retainedReports.map((item) => {
+                      const phase = item.phase;
+                      const displayName = getReportDisplayName(item);
+                      const reportedHm = formatKstHm(item.reported_at);
+                      const resolvedHm = formatKstHm(item.resolved_at);
+                      const remaining = formatRemainingMinutes(item.expires_at, clockNow);
+                      const anchoredMarker =
+                        markerByReportKey.get(item.id) || markerByReportKey.get(blockKey(item));
+                      return (
+                        <li
+                          key={item.id || blockKey(item)}
+                          className={`report-history-item is-${phase}`}
+                          data-report-phase={phase}
+                        >
+                          <div className="report-history-item-head">
+                            <span className={`report-phase-pill is-${phase}`}>
+                              {phase === 'active'
+                                ? '자동 제외 중'
+                                : phase === 'advisory'
+                                  ? '참고 기록'
+                                  : '해제됨'}
+                            </span>
+                            <span className={`block-reason-pill is-${phase}`}>{item.reason}</span>
+                            <strong>{displayName}</strong>
+                          </div>
+                          <small className="report-history-timing">
+                            {phase === 'active'
+                              ? `제보 ${reportedHm || '-'} · 자동 제외 ${remaining || ''}`
+                              : phase === 'advisory'
+                                ? `제보 ${reportedHm || '-'} · 자동 제외 종료 (챗봇 제외 가능)`
+                                : `제보 ${reportedHm || '-'} · 해제 ${resolvedHm || '-'} 확인됨`}
+                          </small>
+                          {phase !== 'resolved' && (
+                            <div className="report-history-actions">
+                              {phase === 'advisory' && (
+                                <button
+                                  type="button"
+                                  className="report-history-action-btn is-chat"
+                                  onClick={() => handleRequestChatExclusionForReport(item)}
+                                >
+                                  챗봇에 제외 요청
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="report-history-action-btn is-resolve"
+                                onClick={() =>
+                                  openReportDialog(
+                                    {
+                                      target_type: item.target_type,
+                                      target_id: item.target_id,
+                                      reason: item.reason,
+                                    },
+                                    null,
+                                    'resolve',
+                                  )
+                                }
+                              >
+                                해제 제보
+                              </button>
+                              {anchoredMarker && (
+                                <button
+                                  type="button"
+                                  className="report-history-action-btn"
+                                  onClick={() => handleFocusReportMarker(item)}
+                                >
+                                  지도 보기
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            )}
             {selectedBlockMarker && (
               <div
-                className="block-detail-card"
+                className={`block-detail-card${selectedBlockMarker.isAdvisoryOnly ? ' is-advisory' : ''}`}
                 role="region"
-                aria-label="활성 통제 제보 상세"
+                aria-label="통제 제보 상세"
                 data-block-detail-key={selectedBlockMarker.key}
               >
                 <button
@@ -2833,13 +3300,17 @@ export default function CampusExperience() {
                 >
                   ×
                 </button>
-                <span className="eyebrow danger">
-                  {selectedBlockMarker.isBuildingLevel ? 'BUILDING-LEVEL REPORT' : 'LIVE REPORT'}
+                <span className={`eyebrow ${selectedBlockMarker.isAdvisoryOnly ? 'advisory' : 'danger'}`}>
+                  {selectedBlockMarker.isAdvisoryOnly
+                    ? '참고 제보 (2~24시간)'
+                    : selectedBlockMarker.isBuildingLevel
+                      ? '건물 단위 실시간 통제'
+                      : '실시간 통제 제보'}
                 </span>
                 <h3>
                   {selectedBlockMarker.isBuildingLevel
-                    ? `${selectedBlockMarker.buildingName || '건물'} 실시간 통제`
-                    : selectedBlockMarker.items[0]?.targetName || '실시간 통제'}
+                    ? `${selectedBlockMarker.buildingName || '건물'} ${selectedBlockMarker.isAdvisoryOnly ? '참고 제보' : '실시간 통제'}`
+                    : getReportDisplayName(selectedBlockMarker.items[0]) || '통제 제보'}
                 </h3>
                 {selectedBlockMarker.isBuildingLevel && (
                   <p className="block-detail-note">
@@ -2847,17 +3318,55 @@ export default function CampusExperience() {
                   </p>
                 )}
                 <ul className="block-detail-list">
-                  {selectedBlockMarker.items.map((item) => (
-                    <li key={item.id || blockKey(item)}>
-                      <div className="block-detail-item-head">
-                        <span className="block-reason-pill">{item.reason}</span>
-                        <strong>{item.targetName}</strong>
-                      </div>
-                      <small>
-                        만료 {formatExpiryTimeKst(item.expires_at)} ({formatRemainingMinutes(item.expires_at, clockNow)})
-                      </small>
-                    </li>
-                  ))}
+                  {selectedBlockMarker.items.map((item) => {
+                    const phase = item.phase || 'active';
+                    const displayName = getReportDisplayName(item);
+                    const reportedHm = formatKstHm(item.reported_at);
+                    return (
+                      <li key={item.id || blockKey(item)} className={`is-${phase}`}>
+                        <div className="block-detail-item-head">
+                          <span className={`report-phase-pill is-${phase}`}>
+                            {phase === 'active' ? '자동 제외 중' : '참고 기록'}
+                          </span>
+                          <span className={`block-reason-pill is-${phase}`}>{item.reason}</span>
+                          <strong>{displayName}</strong>
+                        </div>
+                        <small>
+                          {phase === 'active'
+                            ? `자동 제외 종료 ${formatExpiryTimeKst(item.expires_at)} (${formatRemainingMinutes(item.expires_at, clockNow)})`
+                            : `제보 ${reportedHm || '-'} · 자동 제외 종료 (챗봇에서 제외 요청 가능)`}
+                        </small>
+                        <div className="block-detail-actions">
+                          <button
+                            type="button"
+                            className="block-detail-action-btn is-resolve"
+                            onClick={() =>
+                              openReportDialog(
+                                {
+                                  target_type: item.target_type,
+                                  target_id: item.target_id,
+                                  reason: item.reason,
+                                },
+                                null,
+                                'resolve',
+                              )
+                            }
+                          >
+                            해제 제보 (통행 가능)
+                          </button>
+                          {phase === 'advisory' && (
+                            <button
+                              type="button"
+                              className="block-detail-action-btn is-chat"
+                              onClick={() => handleRequestChatExclusionForReport(item)}
+                            >
+                              챗봇에 제외 요청
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
@@ -2997,6 +3506,7 @@ export default function CampusExperience() {
       </div>
       <ReportDialog
         open={reportDialogOpen}
+        initialMode={reportDialogMode}
         initialTarget={reportInitialTarget}
         nodes={allNodes}
         nodesById={allNodesById}
@@ -3004,6 +3514,7 @@ export default function CampusExperience() {
         edgesById={allEdgesById}
         route={route}
         activeBlocks={activeBlocks}
+        retainedReports={retainedReports}
         blocksUnavailable={blocksUnavailable || chatReportsUnavailable}
         onClose={() => {
           reportDialogSourceRef.current = null;
@@ -3011,6 +3522,7 @@ export default function CampusExperience() {
           setReportInitialTarget(null);
         }}
         onSubmitReport={handleSubmitReport}
+        onResolveReport={handleResolveReport}
       />
     </div>
   );

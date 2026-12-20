@@ -11,7 +11,9 @@ import { formatDurationLabel, formatIndoorRatioPercent } from '../briefing';
 import { allEdgeNames, allNodesById, links } from '../campusGraph';
 import {
   CHAT_REPORT_LABELS,
+  CHAT_RESOLVE_LABELS,
   getSelectedPendingCandidate,
+  getSelectedPendingResolveCandidate,
 } from '../chatReportFlow';
 import { BUILDING_NAMES } from '../portals';
 import { hasDuplicateActiveReport } from '../reports';
@@ -81,6 +83,11 @@ export default function RoutePanel({
   onPersonalDetourFromChat,
   onOpenGlobalReportFromChat,
   onCancelPendingReport,
+  pendingResolve = null,
+  resolveBusy = false,
+  onSelectPendingResolveCandidate,
+  onConfirmResolveFromChat,
+  onCancelPendingResolve,
   onChatInputFocus,
   onChatInputBlur,
   locatingStart = false,
@@ -155,6 +162,7 @@ export default function RoutePanel({
   const hasControlNotice = Boolean(controlNotice || bypassedReasons.length);
   const showChatNotices = reportsUnavailable || (searched && (!route || hasControlNotice));
   const selectedPendingCandidate = getSelectedPendingCandidate(pendingReport);
+  const selectedPendingResolveCandidate = getSelectedPendingResolveCandidate(pendingResolve);
   const pendingDuplicateBlock = selectedPendingCandidate
     ? hasDuplicateActiveReport(activeBlocks, selectedPendingCandidate)
     : null;
@@ -894,6 +902,98 @@ export default function RoutePanel({
                     onClick={() => onCancelPendingReport?.()}
                   >
                     {CHAT_REPORT_LABELS.cancel}
+                  </button>
+                </div>
+              </section>
+            )}
+            {pendingResolve && pendingResolve.candidates.length > 0 && (
+              <section
+                className={`chat-resolve-card${pendingResolve.promptCount > 0 ? ' is-emphasized' : ''}`}
+                aria-label="통제 해제 대상 확인 및 처리 선택"
+                data-pending-resolve-id={pendingResolve.id}
+              >
+                <div className="chat-resolve-card-header">
+                  <span className="chat-resolve-status-pill">통제 해제 확인</span>
+                  <strong>
+                    {pendingResolve.candidates.length > 1
+                      ? '해제할 제보를 선택해 주세요'
+                      : '통행 가능 여부를 확인해 주세요'}
+                  </strong>
+                </div>
+
+                {pendingResolve.candidates.length > 1 ? (
+                  <div
+                    className="chat-report-candidates"
+                    role="radiogroup"
+                    aria-label="통제 해제 후보 목록"
+                  >
+                    {pendingResolve.candidates.map((candidate) => {
+                      const isSelected = selectedPendingResolveCandidate?.key === candidate.key;
+                      const phaseText =
+                        candidate.status === 'active' ? '자동 제외 중' : '참고 기록';
+                      return (
+                        <button
+                          key={candidate.key}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          className={`chat-report-candidate-option is-resolve${isSelected ? ' is-selected' : ''}`}
+                          disabled={resolveBusy || routeBusy}
+                          onClick={() => onSelectPendingResolveCandidate?.(candidate.key)}
+                        >
+                          <span className="candidate-radio-dot" aria-hidden="true" />
+                          <span className="candidate-option-text">
+                            <b>{candidate.label}</b>
+                            <small>
+                              {candidate.reason} · {phaseText}
+                            </small>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  selectedPendingResolveCandidate && (
+                    <div className="chat-resolve-selected-summary">
+                      <span
+                        className={`chat-resolve-phase-tag is-${selectedPendingResolveCandidate.status}`}
+                      >
+                        {selectedPendingResolveCandidate.status === 'active'
+                          ? '자동 제외 중'
+                          : '참고 기록'}
+                      </span>
+                      <div className="chat-report-selected-info">
+                        <b>{selectedPendingResolveCandidate.label}</b>
+                        <small>{selectedPendingResolveCandidate.reason}</small>
+                      </div>
+                    </div>
+                  )
+                )}
+
+                {reportsUnavailable && (
+                  <p className="chat-report-hint warning" role="status">
+                    현재 공유 제보 저장소에 연결할 수 없어 통제 해제 반영이 실패할 수 있습니다.
+                  </p>
+                )}
+
+                <div className="chat-report-actions">
+                  <button
+                    type="button"
+                    className="chat-report-btn resolve-confirm"
+                    disabled={!selectedPendingResolveCandidate || resolveBusy || routeBusy}
+                    onClick={() =>
+                      onConfirmResolveFromChat?.(selectedPendingResolveCandidate)
+                    }
+                  >
+                    {resolveBusy ? '해제 반영 중…' : CHAT_RESOLVE_LABELS.confirmResolve}
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-report-btn cancel"
+                    disabled={resolveBusy || routeBusy}
+                    onClick={() => onCancelPendingResolve?.()}
+                  >
+                    {CHAT_RESOLVE_LABELS.cancel}
                   </button>
                 </div>
               </section>

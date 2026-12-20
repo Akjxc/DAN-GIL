@@ -79,6 +79,13 @@ export const CHAT_REPORT_LABELS = {
   cancel: '취소',
 };
 
+export const CHAT_RESOLVE_LABELS = {
+  confirmResolve: '통제 해제 제보',
+  cancel: '취소',
+};
+
+const VALID_RESOLVE_STATUSES = new Set(['active', 'advisory']);
+
 function normalizeFollowupToken(text) {
   if (typeof text !== 'string') return '';
   return text
@@ -222,9 +229,135 @@ export function buildPersonalDetourFeedbackText(candidate, { hasRoute, noRoute, 
 }
 
 export function buildGlobalReportSubmittedText(candidate) {
-  const label = candidate?.label || candidate?.target_id || '선택한 대상';
+  const label = candidate?.label || '선택한 대상';
   const reason = candidate?.reason ? `(${candidate.reason})` : '';
-  return `${label}${reason} 전역 통제 제보가 등록되었어요 (2시간 후 자동 만료). 지도와 경로를 다시 확인했습니다.`;
+  return `${label}${reason} 전역 통제 제보가 등록되었어요 (2시간 자동 제외, 24시간 참고 보관). 지도와 경로를 다시 확인했습니다.`;
+}
+
+function resolveKoreanFallbackLabel(targetType, targetId, { nodesById = null, edgesById = null } = {}) {
+  if (targetType === 'node') {
+    const nodeName = nodesById?.[targetId]?.name;
+    if (typeof nodeName === 'string' && nodeName.trim()) return nodeName.trim();
+    return '선택한 시설';
+  }
+  const edge = edgesById?.[targetId];
+  if (typeof edge?.name === 'string' && edge.name.trim()) return edge.name.trim();
+  if (edge?.from && edge?.to && nodesById) {
+    const fromName = String(nodesById[edge.from]?.name || '').trim();
+    const toName = String(nodesById[edge.to]?.name || '').trim();
+    if (fromName && toName) return `${fromName} → ${toName}`;
+  }
+  return '선택한 구간';
+}
+
+export function sanitizeResolveCandidate(
+  candidate,
+  { nodesById = null, edgesById = null } = {},
+) {
+  if (!isValidReportPayload(candidate)) return null;
+  const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+  if (!id) return null;
+  const status = typeof candidate.status === 'string' ? candidate.status.trim() : '';
+  if (!VALID_RESOLVE_STATUSES.has(status)) return null;
+
+  const targetType = candidate.target_type;
+  const targetId = candidate.target_id.trim();
+  const reason = candidate.reason;
+
+  if (targetType === 'node' && nodesById && !Object.hasOwn(nodesById, targetId)) {
+    return null;
+  }
+  if (targetType === 'edge' && edgesById && !Object.hasOwn(edgesById, targetId)) {
+    return null;
+  }
+
+  const fallbackLabel = resolveKoreanFallbackLabel(targetType, targetId, {
+    nodesById,
+    edgesById,
+  });
+  const label =
+    typeof candidate.label === 'string' && candidate.label.trim()
+      ? candidate.label.trim()
+      : fallbackLabel;
+
+  return {
+    id,
+    key: id,
+    target_type: targetType,
+    target_id: targetId,
+    reason,
+    label,
+    status,
+    reported_at: typeof candidate.reported_at === 'string' ? candidate.reported_at : '',
+    expires_at: typeof candidate.expires_at === 'string' ? candidate.expires_at : '',
+    retained_until: typeof candidate.retained_until === 'string' ? candidate.retained_until : '',
+  };
+}
+
+export function buildPendingResolve(
+  answer,
+  { id = '', nodesById = null, edgesById = null, createdAt = Date.now() } = {},
+) {
+  if (!answer || typeof answer !== 'object') return null;
+  if (answer.status !== 'resolve_candidate' && answer.status !== 'resolve_clarification') {
+    return null;
+  }
+  const rawCandidates = Array.isArray(answer.resolve_candidates) ? answer.resolve_candidates : [];
+  const seen = new Set();
+  const candidates = [];
+
+  for (const raw of rawCandidates) {
+    const clean = sanitizeResolveCandidate(raw, { nodesById, edgesById });
+    if (!clean || seen.has(clean.key)) continue;
+    seen.add(clean.key);
+    candidates.push(clean);
+  }
+
+  if (candidates.length === 0) return null;
+
+  const isSingle = candidates.length === 1;
+  return {
+    id: id || `pending-resolve-${createdAt}`,
+    status: isSingle ? 'candidate' : 'clarification',
+    candidates,
+    selectedKey: isSingle ? candidates[0].key : null,
+    promptCount: 0,
+    createdAt,
+  };
+}
+
+export function getSelectedPendingResolveCandidate(pendingResolve) {
+  if (!pendingResolve || !Array.isArray(pendingResolve.candidates)) return null;
+  if (!pendingResolve.selectedKey) return null;
+  return pendingResolve.candidates.find((c) => c.key === pendingResolve.selectedKey) || null;
+}
+
+export function selectPendingResolveCandidate(pendingResolve, candidateKey) {
+  if (!pendingResolve || !Array.isArray(pendingResolve.candidates)) return pendingResolve;
+  const exists = pendingResolve.candidates.some((c) => c.key === candidateKey);
+  if (!exists) return pendingResolve;
+  return {
+    ...pendingResolve,
+    selectedKey: candidateKey,
+  };
+}
+
+export function buildResolveAffirmativePromptText(pendingResolve) {
+  const selected = getSelectedPendingResolveCandidate(pendingResolve);
+  if (!selected) {
+    return `아직 해제할 제보가 선택되지 않았고 반영되지 않았어요. 아래 후보 중 하나를 먼저 고르거나 '${CHAT_RESOLVE_LABELS.cancel}'를 눌러 주세요.`;
+  }
+  return `${selected.label}(${selected.reason}) 통제 해제는 아직 반영되지 않았어요. 아래에서 '${CHAT_RESOLVE_LABELS.confirmResolve}' 또는 '${CHAT_RESOLVE_LABELS.cancel}'를 눌러 주세요.`;
+}
+
+export function buildResolveCancelFeedbackText() {
+  return '진행 중이던 통제 해제 확인을 취소했어요. 기존 통제 상태와 경로 안내는 그대로 유지됩니다.';
+}
+
+export function buildResolveSubmittedText(candidate) {
+  const label = candidate?.label || '선택한 대상';
+  const reason = candidate?.reason ? `(${candidate.reason})` : '';
+  return `${label}${reason} 통제 해제 제보가 반영되었어요. 지도와 경로를 다시 확인했습니다.`;
 }
 
 export function messageMentionsReportsUnavailable(text) {
@@ -233,10 +366,10 @@ export function messageMentionsReportsUnavailable(text) {
 
 /**
  * Backend ChatResponse defaults `reports_available` to `false` on non-route
- * responses (including `report_candidate` and `report_clarification`) even when
- * the report store is healthy. Only trust `reports_available === false` on
- * `route` / `no_route` responses, or when the server explicitly appended the
- * unverified storage notice.
+ * responses (including `report_candidate`, `report_clarification`,
+ * `resolve_candidate`, and `resolve_clarification`) even when the report store
+ * is healthy. Only trust `reports_available === false` on `route` / `no_route`
+ * responses, or when the server explicitly appended the unverified storage notice.
  */
 export function doesChatAnswerIndicateUnavailable(answer) {
   if (!answer || typeof answer !== 'object') return false;

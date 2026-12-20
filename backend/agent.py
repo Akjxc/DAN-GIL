@@ -11,9 +11,11 @@ from google.genai import errors, types
 from pydantic import Field, ValidationError
 
 from backend.briefing import Briefing, reserve_call
+from backend.reports import get_store, reports_disabled
 from backend.restrictions import Restriction
 from backend.tools import (
     TOOL_DECLARATIONS, DepartureAt, FindRouteArgs, ProposeReportArgs, ReportCandidate, RouteResult,
+    ProposeResolveArgs, ResolveCandidate, resolve_candidates,
     Place, StrictModel, Text, ToolExecutor, report_candidates,
 )
 
@@ -24,6 +26,10 @@ SYSTEM_INSTRUCTION = """
 현재 발화가 장애 사실을 알리면 길찾기 대신 propose_report만 호출한다. 장소 표현 전체(건물·층·시설)를 그대로 query로 보낸다.
 '1공 4층 통로 막혔어'는 query='1공 4층 통로', reason='폐쇄', '1공 엘리베이터 고장났어'는 query='1공 엘리베이터', reason='고장'이다.
 질문·부정·해제·취소·개인 회피 요청에는 제보를 제안하지 않는다. 제보를 저장하거나 등록했다고 말하지 않는다.
+최근 24시간 제보 문의는 list_recent_reports로 조회하고 2시간 자동 제외(active), 2~24시간 참고(advisory), 해제(resolved)를 구분해 한국어로 간결히 요약한다.
+'1공 엘리베이터 빼고 정문에서 5공 가줘', '최근 제보된 구간 제외하고 가줘' 같은 개인 회피 요청에는 propose_report를 호출하지 않는다.
+list_recent_reports 또는 search_avoid_targets에서 해당 대상의 avoid_edge_ids를 얻어 find_route.excluded_edge_ids에 넣는다. ID를 만들지 않는다.
+'1공 엘리베이터 이제 괜찮아졌어', '통제 풀렸어', '고쳐졌어' 같은 복구 알림은 현재 발화의 장소 표현으로 propose_resolve만 호출한다. 장소가 없으면 되묻고 이미 해제됐다고 말하지 않는다.
 출발지, 목적지, 이동 조건을 확인한다. 누락되거나 후보가 모호하면 질문한다.
 현재 위치는 알 수 없다. '여기서'만 말하면 출발지를 질문한다.
 건물 이름만으로 층이나 출입구를 임의 선택하지 않는다.
@@ -73,10 +79,13 @@ class ChatRequest(StrictModel):
 class ChatResponse(StrictModel):
     alternative_request: FindRouteArgs | None = None
     reports_available: bool = False
-    status: Literal["reply", "route", "no_route", "error", "report_candidate", "report_clarification"]
+    status: Literal["reply", "route", "no_route", "error", "report_candidate", "report_clarification",
+                    "resolve_candidate", "resolve_clarification"]
+    resolve_candidates: list[ResolveCandidate] = Field(default_factory=list)
     report_candidates: list[ReportCandidate] = Field(default_factory=list)
     message: str
     route: RouteResult | None = None
+    excluded_edge_ids: list[Text] = Field(default_factory=list)
     bypassed_reasons: list[Restriction] = Field(default_factory=list)
     error_code: str | None = None
 
@@ -146,6 +155,7 @@ class RouteAgent:
                     if current_location is not None and last_route.nodes and last_route.nodes[0].id == current_location.id:
                         message = f"현재 위치와 가장 가까운 {current_location.name}에서 출발하는 경로를 찾았어요. 아래 안내를 확인하세요."
                     return ChatResponse(status="route", message=message, route=last_route,
+                                        excluded_edge_ids=last_route.excluded_edge_ids,
                                         reports_available=last_route.reports_available,
                                         bypassed_reasons=last_route.bypassed_reasons)
                 message = "\n".join(p.text for p in parts if p.text and not p.thought).strip()
@@ -154,6 +164,24 @@ class RouteAgent:
                 return ChatResponse(status="reply", message=message)
             if calls_used + len(calls) > self.max_calls:
                 return error_reply("step_limit")
+            if any(call.name == "propose_resolve" for call in calls):
+                if len(calls) != 1:
+                    return error_reply("invalid_resolve_arguments")
+                try:
+                    args = ProposeResolveArgs.model_validate(calls[0].args or {})
+                except ValidationError:
+                    return error_reply("invalid_resolve_arguments")
+                if reports_disabled():
+                    return ChatResponse(status="reply", message="현재 공유 통제 제보 저장소를 사용할 수 없어 통제를 해제할 수 없어요.")
+                candidates = resolve_candidates(request.message, args, get_store().recent())
+                if not candidates:
+                    return ChatResponse(status="reply", message="현재 등록된 통제 제보 중 일치하는 대상이 없어요. 건물과 시설 이름을 다시 확인해 주세요.")
+                if len(candidates) > 1:
+                    return ChatResponse(status="resolve_clarification", resolve_candidates=candidates,
+                                        message="어느 제보의 통제를 해제할까요? 아직 해제되지 않았어요.")
+                candidate = candidates[0]
+                return ChatResponse(status="resolve_candidate", resolve_candidates=candidates,
+                                    message=f"{candidate.label}({candidate.reason}) 통제를 해제할까요? 아직 해제되지 않았어요.")
             if any(call.name == "propose_report" for call in calls):
                 candidates = []
                 if len(calls) == 1:
@@ -208,6 +236,7 @@ class RouteAgent:
                         if last_route.status == "no_route":
                             return ChatResponse(
                                 status="no_route",
+                                excluded_edge_ids=last_route.excluded_edge_ids,
                                 alternative_request=last_route.alternative_request,
                                 reports_available=last_route.reports_available,
                                 message=last_route.message or "요청한 조건을 만족하는 경로가 없어요.",

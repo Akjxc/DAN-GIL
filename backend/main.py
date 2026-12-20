@@ -9,7 +9,10 @@ from backend.agent import AgentUnavailable, ChatRequest, ChatResponse, enrich_br
 from backend.briefing import MAX_TOKEN, Briefing, BriefingRequest, default_briefing, verified_choices
 from backend.tools import FindRouteArgs, RouteResult, call_routing, resolve_current_location_place
 from backend.graph import load_graph
-from backend.reports import UNVERIFIED, Report, ReportRequest, RateLimited, StoreUnavailable, get_store, reports_disabled
+from backend.reports import (
+    UNVERIFIED, RateLimited, Report, ReportNotFound, ReportRequest, ResolveReportRequest,
+    StoreUnavailable, get_store, reports_disabled,
+)
 from backend.restrictions import known_edge_ids
 from backend.routing import endpoint_info, is_route_endpoint, place_info
 
@@ -50,11 +53,26 @@ def report(body: ReportRequest, request: Request) -> Report:
                             headers={"Retry-After": "60"}) from None
 
 
+@app.post("/api/reports/resolve")
+def resolve_report(body: ResolveReportRequest, request: Request) -> list[Report]:
+    client = report_client(request)
+    if not body.known_target(load_graph()):
+        raise HTTPException(400, detail={"code": "unknown_target"})
+    try:
+        return get_store().resolve(body, client)
+    except RateLimited:
+        raise HTTPException(429, detail={"code": "report_rate_limited"},
+                            headers={"Retry-After": "60"}) from None
+    except ReportNotFound:
+        raise HTTPException(404, detail={"code": "report_not_found",
+                                         "message": "해제할 활성 또는 최근 제보가 없습니다."}) from None
+
+
 @app.get("/api/blocks")
-def blocks(request: Request, response: Response) -> list[Report]:
+def blocks(request: Request, response: Response, active_only: bool = False) -> list[Report]:
     report_client(request)
     response.headers["Cache-Control"] = "no-store"
-    return get_store().active()
+    return get_store().active() if active_only else get_store().recent()
 
 
 @app.get("/api/places")
