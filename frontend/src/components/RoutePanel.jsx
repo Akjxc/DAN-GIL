@@ -344,6 +344,7 @@ export default function RoutePanel({
       </div>
       <div className="panel-tabs" role="tablist" aria-label="길찾기 입력 방식">
         {[
+          ['chatbot', '챗봇', '✦'],
           [
             'manual',
             '직접 입력',
@@ -362,7 +363,6 @@ export default function RoutePanel({
               <path d="M7 9h5M7 13h2M13 17l1-4 5.5-5.5a1.8 1.8 0 0 1 2.5 2.5L16.5 16l-3.5 1ZM18 9l2 2" />
             </svg>,
           ],
-          ['chatbot', '챗봇', '✦'],
         ].map(([id, label, icon]) => (
           <button
             key={id}
