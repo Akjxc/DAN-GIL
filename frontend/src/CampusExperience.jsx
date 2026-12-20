@@ -687,6 +687,18 @@ export default function CampusExperience() {
     return () => window.clearTimeout(timerId);
   }, [retainedReports, refreshBlocks]);
 
+  const selectNode = (id) => {
+    setReportHistoryOpen(false);
+    setSelectedBlockMarkerKey(null);
+    setSelected(id);
+  };
+
+  const toggleBlockMarker = (markerKey) => {
+    setReportHistoryOpen(false);
+    setSelected(null);
+    setSelectedBlockMarkerKey((prev) => (prev === markerKey ? null : markerKey));
+  };
+
   const openReportDialog = (initialTarget = null, sourceMeta = null, mode = 'report') => {
     setSelected(null);
     setSelectedBlockMarkerKey(null);
@@ -2020,6 +2032,7 @@ export default function CampusExperience() {
     </div>
   ) : null;
 
+  const isMobileChatbotDefault = !searched && panelMode === 'chatbot';
   const mobileSheetSummary =
     panelMode === 'chatbot'
       ? '단길 AI 챗봇'
@@ -2038,26 +2051,41 @@ export default function CampusExperience() {
             <button
               type="button"
               className="mobile-search-trigger"
-              aria-label="경로 검색 열기"
+              aria-label={isMobileChatbotDefault ? '단길 AI 챗봇 및 경로 검색 열기' : '경로 검색 열기'}
               aria-expanded={sheetMode === 'search'}
               aria-controls="mobile-route-sheet"
               onClick={() => {
+                setSelected(null);
+                setSelectedBlockMarkerKey(null);
+                setReportHistoryOpen(false);
                 setEditingRoute(true);
                 setSheetMode('search');
               }}
             >
-              <span className="mobile-search-icon" aria-hidden="true">⌕</span>
-              <span className="mobile-search-text">
-                <b>{startLabel} → {endLabel}</b>
-                <small>
-                  {searched && route
-                    ? formatActiveRouteStairSummary(route, activeAlternativeMeta) ||
-                      (route.metric === 'indoor_priority' && appliedConditions.summaryLabel) ||
-                      activeModeObj?.name ||
-                      '길찾기'
-                    : `${activeModeObj?.name || '길찾기'} · 눌러서 검색`}
-                </small>
-              </span>
+              {isMobileChatbotDefault ? (
+                <>
+                  <span className="mobile-search-icon is-chatbot" aria-hidden="true">✦</span>
+                  <span className="mobile-search-text">
+                    <b>단길 AI 챗봇에게 길 묻기</b>
+                    <small>눌러서 챗봇 · 직접 입력 열기</small>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="mobile-search-icon" aria-hidden="true">⌕</span>
+                  <span className="mobile-search-text">
+                    <b>{startLabel} → {endLabel}</b>
+                    <small>
+                      {searched && route
+                        ? formatActiveRouteStairSummary(route, activeAlternativeMeta) ||
+                          (route.metric === 'indoor_priority' && appliedConditions.summaryLabel) ||
+                          activeModeObj?.name ||
+                          '길찾기'
+                        : `${activeModeObj?.name || '길찾기'} · 눌러서 검색`}
+                    </small>
+                  </span>
+                </>
+              )}
             </button>
             <div className="mobile-search-actions">
               <button
@@ -2066,6 +2094,9 @@ export default function CampusExperience() {
                 aria-label="출발지와 도착지 바꾸기"
                 title="출발지와 도착지 바꾸기"
                 onClick={() => {
+                  setSelected(null);
+                  setSelectedBlockMarkerKey(null);
+                  setReportHistoryOpen(false);
                   setStart(end);
                   setEnd(start);
                   clear();
@@ -2331,14 +2362,8 @@ export default function CampusExperience() {
                 locationNonce={locationNonce}
                 showEntrances={showPlaces}
                 {...{ route, start, end }}
-                onPick={(id) => {
-                  setSelectedBlockMarkerKey(null);
-                  setSelected(id);
-                }}
-                onPickBlockMarker={(marker) => {
-                  setSelected(null);
-                  setSelectedBlockMarkerKey((prev) => (prev === marker.key ? null : marker.key));
-                }}
+                onPick={selectNode}
+                onPickBlockMarker={(marker) => toggleBlockMarker(marker.key)}
                 onSelectSegment={handleSelectSegment}
                 onSelectPortal={(portalKey) => {
                   const match = timelineItems.find((t) => t.key === portalKey);
@@ -2577,7 +2602,7 @@ export default function CampusExperience() {
                             role="button"
                             tabIndex="0"
                             aria-label={`${j.name}${j.floor != null ? ` (${j.floor}층)` : ''}`}
-                            onClick={() => setSelected(j.id)}
+                            onClick={() => selectNode(j.id)}
                             onMouseEnter={() => setHoveredNodeId(j.id)}
                             onMouseLeave={() => setHoveredNodeId((prev) => (prev === j.id ? null : prev))}
                             onFocus={() => setFocusedNodeId(j.id)}
@@ -2585,7 +2610,7 @@ export default function CampusExperience() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
-                                setSelected(j.id);
+                                selectNode(j.id);
                               }
                             }}
                             className={`node-hit route-node-hit ${isEntrance ? 'is-entrance' : 'is-junction'}${isHoveredOrFocused ? ' is-highlighted' : ''}`}
@@ -2614,11 +2639,11 @@ export default function CampusExperience() {
                               role="button"
                               tabIndex="0"
                               aria-label={`${isStart ? '출발지' : '도착지'} ${n.name}`}
-                              onClick={() => setSelected(n.id)}
+                              onClick={() => selectNode(n.id)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
-                                  setSelected(n.id);
+                                  selectNode(n.id);
                                 }
                               }}
                               className="node-hit"
@@ -2656,7 +2681,7 @@ export default function CampusExperience() {
                                 return;
                               }
                             }
-                            if (badge.nodeId) setSelected(badge.nodeId);
+                            if (badge.nodeId) selectNode(badge.nodeId);
                           };
                           return (
                             <g
@@ -2896,11 +2921,11 @@ export default function CampusExperience() {
                           role="button"
                           tabIndex="0"
                           aria-label={n.name}
-                          onClick={() => setSelected(n.id)}
+                          onClick={() => selectNode(n.id)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              setSelected(n.id);
+                              selectNode(n.id);
                             }
                           }}
                           className="node-hit"
@@ -2964,19 +2989,11 @@ export default function CampusExperience() {
                         data-target-ids={marker.items.map((item) => item.target_id).join(',')}
                         data-marker-phase={marker.hasActive ? 'active' : 'advisory'}
                         transform={`translate(${p.x},${p.y}) scale(${badgeInvScale})`}
-                        onClick={() => {
-                          setSelected(null);
-                          setSelectedBlockMarkerKey((prev) =>
-                            prev === marker.key ? null : marker.key,
-                          );
-                        }}
+                        onClick={() => toggleBlockMarker(marker.key)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            setSelected(null);
-                            setSelectedBlockMarkerKey((prev) =>
-                              prev === marker.key ? null : marker.key,
-                            );
+                            toggleBlockMarker(marker.key);
                           }
                         }}
                       >

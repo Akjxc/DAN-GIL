@@ -2340,18 +2340,6 @@ a {
     z-index: 25;
   }
 
-  .place-card,
-  .block-detail-card,
-  .segment-chooser {
-    left: max(12px, env(safe-area-inset-left));
-    right: max(12px, env(safe-area-inset-right));
-    width: auto;
-    bottom: auto;
-    top: calc(max(10px, env(safe-area-inset-top)) + 64px);
-    max-height: calc(100% - 190px);
-    z-index: 45;
-  }
-
   /* Floating top route search bar */
   .mobile-floating-search {
     position: fixed;
@@ -2613,20 +2601,6 @@ a {
   .bottom-sheet-shell.is-mobile .panel-messages {
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
-  }
-
-  /* ReportDialog safe-area & compact sizing on mobile */
-  .report-dialog-backdrop {
-    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
-      max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
-    align-items: flex-end;
-  }
-
-  .report-dialog {
-    width: 100%;
-    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-    border-radius: 16px;
-    padding: 16px;
   }
 }
 
@@ -2993,13 +2967,13 @@ a {
   margin-top: 8px;
 }
 
-.place-card .place-report-btn {
+.place-card > div button.place-report-btn {
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
   color: #b91c1c;
 }
 
-.place-card .place-report-btn:hover {
+.place-card > div button.place-report-btn:hover {
   background: #fee2e2;
 }
 
@@ -4678,6 +4652,53 @@ a {
 }
 
 @media (max-width: 768px) {
+  .place-card,
+  .block-detail-card,
+  .segment-chooser,
+  .map-surface.has-portal-timeline .place-card,
+  .map-surface.has-exclusion-bar .place-card,
+  .map-surface.has-portal-timeline.has-exclusion-bar .place-card,
+  .map-surface.has-portal-timeline.has-exclusion-bar .segment-chooser {
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    width: auto;
+    max-width: none;
+    transform: none;
+    top: calc(max(10px, env(safe-area-inset-top)) + 66px);
+    bottom: auto;
+    max-height: calc(var(--mobile-vh, 100dvh) - 90px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    z-index: 46;
+  }
+
+  .report-dialog-backdrop {
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    align-items: flex-end;
+    justify-content: center;
+    z-index: 1000;
+  }
+
+  .report-dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(var(--mobile-vh, 100dvh) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 16px;
+    padding: 16px;
+  }
+
+  .bottom-sheet-shell.is-mobile .manual-panel[hidden] {
+    display: none;
+  }
+
+  .mobile-search-icon.is-chatbot {
+    background: #eff6ff;
+    color: var(--primary);
+  }
+
   .report-history-popover {
     left: max(12px, env(safe-area-inset-left));
     right: max(12px, env(safe-area-inset-right));
