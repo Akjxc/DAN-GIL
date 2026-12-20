@@ -255,7 +255,7 @@ export default function CampusExperience() {
     setMapError('');
     setLive(true);
   }, []);
-  const [panelMode, setPanelMode] = useState('manual');
+  const [panelMode, setPanelMode] = useState('chatbot');
   const [viewport, setViewport] = useState(() => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 1440;
     const h = typeof window !== 'undefined' ? window.innerHeight : 900;
@@ -301,10 +301,10 @@ export default function CampusExperience() {
   ]);
 
   useEffect(() => {
-    if (panelMode === 'chatbot') {
+    if (panelMode === 'chatbot' && (!isMobile || sheetMode === 'search')) {
       chatBottomRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-  }, [messages, busy, pendingReport, pendingResolve, panelMode]);
+  }, [messages, busy, pendingReport, pendingResolve, panelMode, isMobile, sheetMode]);
 
   const routeNames = useMemo(
     () => ({
@@ -2042,7 +2042,6 @@ export default function CampusExperience() {
               aria-expanded={sheetMode === 'search'}
               aria-controls="mobile-route-sheet"
               onClick={() => {
-                setPanelMode('manual');
                 setEditingRoute(true);
                 setSheetMode('search');
               }}

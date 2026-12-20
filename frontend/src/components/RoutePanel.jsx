@@ -104,8 +104,13 @@ export default function RoutePanel({
   const chatInputRef = useRef(null);
   const tabRefs = useRef({});
   const tabSwitchSourceRef = useRef('click');
+  const hasMountedRef = useRef(false);
 
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
     const source = tabSwitchSourceRef.current;
     tabSwitchSourceRef.current = 'click';
     if (source === 'keyboard') {
