@@ -448,6 +448,19 @@ class ReportIntentTests(unittest.TestCase):
         candidate, = reply["report_candidates"]
         self.assertEqual((candidate["target_type"], candidate["target_id"]), ("edge", edge))
 
+    def test_report_wording_variations(self):
+        edge = "engineering1F4HallToEntrance"
+        for message, query in [
+            ("이 길이 막혔어", "이 길이"),
+            ("이 길은 못 가", "이 길은"),
+            ("여기로 갈 수 없어", "여기로"),
+            ("이 구간으로 통행할 수 없어", "이 구간으로"),
+        ]:
+            with self.subTest(message=message):
+                reply = self.propose(message, query, route_edge_ids=[edge])
+                self.assertEqual(reply["status"], "report_candidate")
+                self.assertEqual(reply["report_candidates"][0]["target_id"], edge)
+
     def test_hall_and_incident_edges_require_clarification(self):
         edge = "engineering1F4HallToEntrance"
         reply = self.propose("1공 4층 통로 막혔어", "1공 4층 통로", route_edge_ids=[edge],

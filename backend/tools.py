@@ -234,10 +234,13 @@ def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: lis
         r"[?？]|취소|아니|않|아냐|열렸|풀렸|해제|정상|복구|빼줘|제외|피해|맞아|인가|일까|나요|는지|니[.!]*$", text
     ):
         return []
-    evidence = {"폐쇄": r"막혔|막힘|막혀|폐쇄|통제|차단|통행불가",
+    evidence = {"폐쇄": r"막혔|막힘|막혀|폐쇄|통제|차단|통행불가|(?:갈|갈수|지나갈수|통행할수|이동할수)없|못(?:가|감|지나가)",
                 "고장": r"고장|작동안|멈췄", "침수": r"침수|물에잠", "공사": "공사"}
     if re.search(RECOVERY, text) or not re.search(evidence[args.reason], text):
         return []
+    # Remove Korean subject/topic/location particles after grounding the original query.
+    query = re.sub(r"(?:으로|에서|까지|에는|은|는|이|가|을|를|에|로)$", "", query)
+    query = {"이길로": "이길", "이쪽": "이길", "여기로": "여기"}.get(query, query)
     graph = load_graph()
     route = set(route_edge_ids)
     if query.isascii() and query not in graph:
@@ -250,7 +253,7 @@ def report_candidates(message: str, args: ProposeReportArgs, route_edge_ids: lis
         if not matches or len({p["building_id"] for p in matches}) > 1:
             return []
         # Place search defaults to entrances for building-only queries.
-        if any(p["kind"] == "entrance" for p in matches) and "입구" not in query and query not in graph:
+        if any(p["kind"] == "entrance" for p in matches) and not any(word in query for word in ("입구", "출입구")) and query not in graph:
             return []
         edges = []
     candidates = []
