@@ -6,15 +6,23 @@ import {
   buildCancelFeedbackText,
   buildGlobalReportSubmittedText,
   buildPendingReport,
+  buildPendingResolve,
   buildPersonalDetourFeedbackText,
+  buildResolveAffirmativePromptText,
+  buildResolveCancelFeedbackText,
+  buildResolveSubmittedText,
   CHAT_REPORT_LABELS,
+  CHAT_RESOLVE_LABELS,
   classifyChatFollowup,
   doesChatAnswerIndicateUnavailable,
   formatChatBotMessage,
   getSelectedPendingCandidate,
+  getSelectedPendingResolveCandidate,
   messageMentionsReportsUnavailable,
   sanitizeReportCandidate,
+  sanitizeResolveCandidate,
   selectPendingCandidate,
+  selectPendingResolveCandidate,
 } from '../src/chatReportFlow.js';
 import { REPORTS_UNAVAILABLE_NOTICE } from '../src/schedule.js';
 
@@ -285,4 +293,170 @@ test('formatChatBotMessage avoids repeating storage unavailable warning when ban
     '제1공학관 엘리베이터(고장)을 선택할까요? 아직 제보를 등록하지 않았어요.',
   );
   assert.equal(formatChatBotMessage(raw, { reportsUnavailable: false }), raw);
+});
+
+test('buildPendingResolve validates single vs multi candidates and filters unknown IDs or resolved status', () => {
+  const single = buildPendingResolve(
+    {
+      status: 'resolve_candidate',
+      message: '제1공학관 엘리베이터(고장) 통제를 해제할까요?',
+      resolve_candidates: [
+        {
+          id: 'res-1',
+          target_type: 'node',
+          target_id: 'engineering1Elevator',
+          reason: '고장',
+          label: '제1공학관 엘리베이터',
+          status: 'active',
+          reported_at: '2026-12-17T03:00:00Z',
+          expires_at: '2026-12-17T05:00:00Z',
+          retained_until: '2026-12-18T03:00:00Z',
+        },
+        {
+          id: 'res-ghost',
+          target_type: 'node',
+          target_id: 'unknownNodeId',
+          reason: '고장',
+          label: '없는 시설',
+          status: 'active',
+        },
+      ],
+    },
+    { id: 'pending-res-1', nodesById: NODES_BY_ID, edgesById: EDGES_BY_ID },
+  );
+
+  assert.equal(single.id, 'pending-res-1');
+  assert.equal(single.status, 'candidate');
+  assert.equal(single.candidates.length, 1);
+  assert.equal(getSelectedPendingResolveCandidate(single)?.id, 'res-1');
+
+  const multi = buildPendingResolve(
+    {
+      status: 'resolve_clarification',
+      message: '어느 제보를 해제할까요?',
+      resolve_candidates: [
+        {
+          id: 'res-a',
+          target_type: 'node',
+          target_id: 'engineering1Elevator',
+          reason: '고장',
+          label: '제1공학관 엘리베이터',
+          status: 'active',
+        },
+        {
+          id: 'res-b',
+          target_type: 'edge',
+          target_id: 'engineering1F4HallToEntrance',
+          reason: '폐쇄',
+          label: '',
+          status: 'advisory',
+        },
+      ],
+    },
+    { id: 'pending-res-2', nodesById: NODES_BY_ID, edgesById: EDGES_BY_ID },
+  );
+
+  assert.equal(multi.status, 'clarification');
+  assert.equal(multi.candidates.length, 2);
+  assert.equal(getSelectedPendingResolveCandidate(multi), null);
+  assert.equal(multi.candidates[1].label, '제1공학관 4층 복도 ↔ 제1공학관 4층 출입구');
+
+  const chosen = selectPendingResolveCandidate(multi, 'res-b');
+  assert.equal(getSelectedPendingResolveCandidate(chosen)?.id, 'res-b');
+
+  // Resolved status or missing id is rejected
+  assert.equal(
+    sanitizeResolveCandidate(
+      {
+        id: 'res-done',
+        target_type: 'node',
+        target_id: 'engineering1Elevator',
+        reason: '고장',
+        status: 'resolved',
+      },
+      { nodesById: NODES_BY_ID },
+    ),
+    null,
+  );
+  assert.equal(
+    sanitizeResolveCandidate(
+      {
+        id: '',
+        target_type: 'node',
+        target_id: 'engineering1Elevator',
+        reason: '고장',
+        status: 'active',
+      },
+      { nodesById: NODES_BY_ID },
+    ),
+    null,
+  );
+});
+
+test('classifyChatFollowup and copy helpers work for pendingResolve without auto-submitting', () => {
+  const pendingResolve = buildPendingResolve(
+    {
+      status: 'resolve_candidate',
+      resolve_candidates: [
+        {
+          id: 'res-1',
+          target_type: 'node',
+          target_id: 'engineering1Elevator',
+          reason: '고장',
+          label: '제1공학관 엘리베이터',
+          status: 'advisory',
+        },
+      ],
+    },
+    { nodesById: NODES_BY_ID, edgesById: EDGES_BY_ID },
+  );
+
+  assert.equal(classifyChatFollowup('네', pendingResolve), 'affirmative');
+  assert.equal(classifyChatFollowup('취소', pendingResolve), 'cancel');
+  assert.equal(classifyChatFollowup('도서관으로 가는 길', pendingResolve), 'other');
+
+  assert.equal(CHAT_RESOLVE_LABELS.confirmResolve, '통제 해제 제보');
+  assert.equal(CHAT_RESOLVE_LABELS.cancel, '취소');
+
+  const prompt = buildResolveAffirmativePromptText(pendingResolve);
+  assert.match(prompt, /반영되지 않았어요/);
+  assert.match(prompt, /통제 해제 제보/);
+  assert.match(prompt, /취소/);
+
+  const cancelText = buildResolveCancelFeedbackText();
+  assert.match(cancelText, /취소/);
+  assert.match(cancelText, /유지/);
+
+  const submittedText = buildResolveSubmittedText(getSelectedPendingResolveCandidate(pendingResolve));
+  assert.match(submittedText, /통제 해제 제보가 반영/);
+});
+
+test('doesChatAnswerIndicateUnavailable ignores default reports_available=false on resolve responses', () => {
+  assert.equal(
+    doesChatAnswerIndicateUnavailable({
+      status: 'resolve_candidate',
+      reports_available: false,
+      message: '제1공학관 엘리베이터 통제를 해제할까요?',
+      resolve_candidates: [],
+    }),
+    false,
+  );
+  assert.equal(
+    doesChatAnswerIndicateUnavailable({
+      status: 'resolve_clarification',
+      reports_available: false,
+      message: '어느 제보를 해제할까요?',
+      resolve_candidates: [],
+    }),
+    false,
+  );
+  assert.equal(
+    doesChatAnswerIndicateUnavailable({
+      status: 'resolve_candidate',
+      reports_available: false,
+      message: `제1공학관 엘리베이터 통제를 해제할까요? ${REPORTS_UNAVAILABLE_NOTICE}`,
+      resolve_candidates: [],
+    }),
+    true,
+  );
 });

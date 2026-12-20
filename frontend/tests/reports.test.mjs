@@ -2,23 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  applyResolvedReports,
   blockAffectsRoute,
   blockKey,
   buildBuildingAnchors,
   buildDisambiguatedTargetLabels,
   filterActiveBlocks,
+  filterAdvisoryReports,
+  filterResolvedReports,
+  filterRetainedReports,
+  filterUnresolvedReports,
   findRelevantNewBlocks,
   formatExpiryTimeKst,
+  formatKstClock,
   getBlockTrackingId,
   getNextExpiryDelayMs,
+  getReportPhase,
+  getReportRetainedUntilMs,
   groupBlockMarkers,
   hasDuplicateActiveReport,
+  isBlockActive,
+  isReportRetained,
   mergeReportIntoBlocks,
+  REPORT_RETENTION_HOURS,
+  REPORT_TTL_HOURS,
   resolveBlockMarker,
 } from '../src/reports.js';
 import {
   fetchActiveBlocks,
   ReportApiError,
+  resolveReport,
   submitReport,
 } from '../src/services/reportService.js';
 
@@ -109,7 +122,7 @@ test('findRelevantNewBlocks triggers once per relevant block and ignores unrelat
   const firstPass = findRelevantNewBlocks([ELEVATOR_REPORT, unrelated, edgeBlock], route, handled, NOW);
   assert.deepEqual(
     firstPass.map((b) => b.id),
-    ['rep-1', 'rep-edge'],
+    ['rep-edge', 'rep-1'],
   );
 
   for (const b of firstPass) {
@@ -363,4 +376,308 @@ test('buildDisambiguatedTargetLabels disambiguates duplicate edge labels with Ko
   const nodeLabels = buildDisambiguatedTargetLabels(nodes, 'node', nodesById);
   assert.equal(nodeLabels.get('eng1F1'), '제1공학관 1층 출입구');
   assert.equal(nodeLabels.get('eng2F4'), '제2공학관 4층 출입구');
+});
+
+test('24h report lifecycle: phases, legacy fallback, filters, re-report merge, resolve, and next expiry delay', () => {
+  assert.equal(REPORT_TTL_HOURS, 2);
+  assert.equal(REPORT_RETENTION_HOURS, 24);
+
+  const now = Date.parse('2026-12-17T06:00:00Z');
+  const activeRep = {
+    id: 'rep-active',
+    target_type: 'node',
+    target_id: 'engineering1Elevator',
+    reason: '고장',
+    reported_at: '2026-12-17T05:30:00Z',
+    expires_at: '2026-12-17T07:30:00Z',
+    retained_until: '2026-12-18T05:30:00Z',
+    resolved_at: null,
+    status: 'active',
+  };
+  const advisoryRep = {
+    id: 'rep-advisory',
+    target_type: 'node',
+    target_id: 'bearStatue',
+    reason: '공사',
+    reported_at: '2026-12-17T02:00:00Z',
+    expires_at: '2026-12-17T04:00:00Z',
+    retained_until: '2026-12-18T02:00:00Z',
+    resolved_at: null,
+    status: 'advisory',
+  };
+  const resolvedRep = {
+    id: 'rep-resolved',
+    target_type: 'edge',
+    target_id: 'edge-1',
+    reason: '침수',
+    reported_at: '2026-12-17T05:00:00Z',
+    expires_at: '2026-12-17T07:00:00Z',
+    retained_until: '2026-12-18T05:00:00Z',
+    resolved_at: '2026-12-17T05:45:00Z',
+    status: 'resolved',
+  };
+  const expiredRep = {
+    id: 'rep-expired',
+    target_type: 'node',
+    target_id: 'libraryEntranceF1',
+    reason: '폐쇄',
+    reported_at: '2026-12-15T01:00:00Z',
+    expires_at: '2026-12-15T03:00:00Z',
+    retained_until: '2026-12-16T01:00:00Z',
+    resolved_at: null,
+    status: 'advisory',
+  };
+  const legacyActive = {
+    id: 'rep-legacy-active',
+    target_type: 'node',
+    target_id: 'dentalJc',
+    reason: '폐쇄',
+    reported_at: '2026-12-17T05:50:00Z',
+    expires_at: '2026-12-17T07:50:00Z',
+  };
+  const legacyExpired = {
+    id: 'rep-legacy-expired',
+    target_type: 'node',
+    target_id: 'dentalJc',
+    reason: '공사',
+    reported_at: '2026-12-17T01:00:00Z',
+    expires_at: '2026-12-17T03:00:00Z',
+  };
+
+  assert.equal(getReportPhase(activeRep, now), 'active');
+  assert.equal(isBlockActive(activeRep, now), true);
+  assert.equal(getReportPhase(advisoryRep, now), 'advisory');
+  assert.equal(isBlockActive(advisoryRep, now), false);
+  assert.equal(getReportPhase(resolvedRep, now), 'resolved');
+  assert.equal(isBlockActive(resolvedRep, now), false);
+  assert.equal(getReportPhase(expiredRep, now), 'expired');
+  assert.equal(isReportRetained(expiredRep, now), false);
+
+  // Legacy reports without retained_until fall back to expires_at
+  assert.equal(getReportRetainedUntilMs(legacyActive), Date.parse(legacyActive.expires_at));
+  assert.equal(getReportPhase(legacyActive, now), 'active');
+  assert.equal(getReportPhase(legacyExpired, now), 'expired');
+
+  const all = [advisoryRep, expiredRep, resolvedRep, activeRep, legacyActive, legacyExpired];
+  const retained = filterRetainedReports(all, now);
+  assert.deepEqual(
+    retained.map((r) => r.id),
+    ['rep-legacy-active', 'rep-active', 'rep-resolved', 'rep-advisory'],
+  );
+  assert.deepEqual(
+    filterActiveBlocks(all, now).map((r) => r.id),
+    ['rep-legacy-active', 'rep-active'],
+  );
+  assert.deepEqual(
+    filterAdvisoryReports(all, now).map((r) => r.id),
+    ['rep-advisory'],
+  );
+  assert.deepEqual(
+    filterResolvedReports(all, now).map((r) => r.id),
+    ['rep-resolved'],
+  );
+  assert.deepEqual(
+    filterUnresolvedReports(all, now).map((r) => r.id),
+    ['rep-legacy-active', 'rep-active', 'rep-advisory'],
+  );
+
+  // Re-report supersedes advisory / resolved record with same blockKey
+  const reReportedAdvisory = {
+    id: 'rep-advisory-re',
+    target_type: 'node',
+    target_id: 'bearStatue',
+    reason: '공사',
+    reported_at: '2026-12-17T05:55:00Z',
+    expires_at: '2026-12-17T07:55:00Z',
+    retained_until: '2026-12-18T05:55:00Z',
+    resolved_at: null,
+    status: 'active',
+  };
+  const afterReReport = mergeReportIntoBlocks(retained, reReportedAdvisory, now);
+  assert.equal(afterReReport.some((r) => r.id === 'rep-advisory'), false);
+  assert.equal(afterReReport.find((r) => r.id === 'rep-advisory-re')?.phase, 'active');
+
+  // applyResolvedReports transitions matching record to resolved immediately
+  const resolvedUpdate = {
+    ...activeRep,
+    resolved_at: '2026-12-17T06:00:00Z',
+    status: 'resolved',
+  };
+  const afterResolve = applyResolvedReports(retained, [resolvedUpdate], now);
+  assert.equal(afterResolve.find((r) => r.id === 'rep-active')?.phase, 'resolved');
+  assert.equal(filterActiveBlocks(afterResolve, now).some((r) => r.id === 'rep-active'), false);
+
+  // getNextExpiryDelayMs tracks 2h active->advisory cutoff and 24h retained_until purge
+  assert.equal(
+    getNextExpiryDelayMs([activeRep, advisoryRep], now),
+    Date.parse(activeRep.expires_at) - now + 50,
+  );
+  assert.equal(
+    getNextExpiryDelayMs([advisoryRep, resolvedRep], now),
+    Date.parse(advisoryRep.retained_until) - now + 50,
+  );
+  assert.equal(formatKstClock('2026-12-17T05:30:00Z'), '14:30 KST');
+});
+
+test('groupBlockMarkers includes active and advisory, marks isAdvisoryOnly, and excludes resolved', () => {
+  const now = Date.parse('2026-12-17T06:00:00Z');
+  const nodes = [
+    {
+      id: 'engineering1EntranceF1',
+      name: '제1공학관 1층 출입구',
+      buildingId: 'engineering1',
+      latitude: 37.3204,
+      longitude: 127.1262,
+    },
+    {
+      id: 'engineering1Elevator',
+      name: '제1공학관 엘리베이터',
+      buildingId: 'engineering1',
+      kind: 'elevator',
+    },
+    {
+      id: 'bearStatue',
+      name: '곰상(평화의광장)',
+      latitude: 37.3215,
+      longitude: 127.1275,
+    },
+    {
+      id: 'libraryEntranceF1',
+      name: '퇴계기념중앙도서관 1층 출입구',
+      buildingId: 'library',
+      latitude: 37.322,
+      longitude: 127.128,
+    },
+  ];
+  const nodesById = Object.fromEntries(nodes.map((n) => [n.id, n]));
+  const buildingAnchors = buildBuildingAnchors(nodes);
+
+  const activeBuilding = {
+    id: 'm-active',
+    target_type: 'node',
+    target_id: 'engineering1Elevator',
+    reason: '고장',
+    reported_at: '2026-12-17T05:30:00Z',
+    expires_at: '2026-12-17T07:30:00Z',
+    retained_until: '2026-12-18T05:30:00Z',
+    resolved_at: null,
+    status: 'active',
+  };
+  const advisoryExact = {
+    id: 'm-advisory',
+    target_type: 'node',
+    target_id: 'bearStatue',
+    reason: '공사',
+    reported_at: '2026-12-17T02:00:00Z',
+    expires_at: '2026-12-17T04:00:00Z',
+    retained_until: '2026-12-18T02:00:00Z',
+    resolved_at: null,
+    status: 'advisory',
+  };
+  const resolvedExact = {
+    id: 'm-resolved',
+    target_type: 'node',
+    target_id: 'libraryEntranceF1',
+    reason: '폐쇄',
+    reported_at: '2026-12-17T05:00:00Z',
+    expires_at: '2026-12-17T07:00:00Z',
+    retained_until: '2026-12-18T05:00:00Z',
+    resolved_at: '2026-12-17T05:45:00Z',
+    status: 'resolved',
+  };
+
+  const { markers } = groupBlockMarkers(
+    [activeBuilding, advisoryExact, resolvedExact],
+    { nodesById, buildingAnchors },
+    now,
+  );
+  assert.equal(markers.length, 2);
+
+  const activeMarker = markers.find((m) => m.hasActive);
+  assert.ok(activeMarker);
+  assert.equal(activeMarker.isAdvisoryOnly, false);
+  assert.equal(activeMarker.activeCount, 1);
+  assert.equal(activeMarker.advisoryCount, 0);
+
+  const advisoryMarker = markers.find((m) => m.isAdvisoryOnly);
+  assert.ok(advisoryMarker);
+  assert.equal(advisoryMarker.hasActive, false);
+  assert.equal(advisoryMarker.advisoryCount, 1);
+  assert.equal(advisoryMarker.subLabel, '2시간 경과 · 참고 제보');
+  assert.match(advisoryMarker.ariaLabel, /참고 제보 \(자동 제외 종료\)/);
+});
+
+test('resolveReport posts to /api/reports/resolve and handles 404/429/503 cleanly', async () => {
+  const originalFetch = globalThis.fetch;
+  let captured = null;
+
+  try {
+    const resolvedPayload = {
+      ...ELEVATOR_REPORT,
+      retained_until: '2026-12-18T03:00:00Z',
+      resolved_at: '2026-12-17T03:35:00Z',
+      status: 'resolved',
+    };
+    globalThis.fetch = async (url, options) => {
+      captured = { url, options, body: JSON.parse(options.body) };
+      return new Response(JSON.stringify([resolvedPayload]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const res = await resolveReport({
+      target_type: 'node',
+      target_id: 'engineering1Elevator',
+    });
+    assert.equal(captured.url, '/api/reports/resolve');
+    assert.equal(captured.options.method, 'POST');
+    assert.deepEqual(Object.keys(captured.body).sort(), ['target_id', 'target_type']);
+    assert.equal(res.length, 1);
+    assert.equal(res[0].status, 'resolved');
+
+    // 404 report_not_found
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: { code: 'report_not_found' } }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    await assert.rejects(
+      () =>
+        resolveReport({
+          target_type: 'node',
+          target_id: 'engineering1Elevator',
+          reason: '고장',
+        }),
+      (err) =>
+        err instanceof ReportApiError &&
+        err.status === 404 &&
+        err.code === 'report_not_found' &&
+        err.message === '이미 해제되었거나 일치하는 제보가 없습니다.',
+    );
+
+    // 429 rate limited
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: { code: 'report_rate_limited' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    await assert.rejects(
+      () => resolveReport({ target_type: 'node', target_id: 'engineering1Elevator' }),
+      (err) => err instanceof ReportApiError && err.status === 429 && err.code === 'report_rate_limited',
+    );
+
+    // 503 unavailable
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: { code: 'reports_unavailable' } }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    await assert.rejects(
+      () => resolveReport({ target_type: 'node', target_id: 'engineering1Elevator' }),
+      (err) => err instanceof ReportApiError && err.status === 503 && err.code === 'reports_unavailable',
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

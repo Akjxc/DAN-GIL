@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from backend.agent import RouteAgent
 from backend.main import app
 from backend import reports as reports_module
-from backend.reports import (ACTIVE_LUA, EPOCH, LIMIT, REGISTER_LUA, UNVERIFIED, MemoryStore, SQLiteStore,
+from backend.reports import (ACTIVE_LUA, RESOLVE_LUA, ResolveReportRequest, EPOCH, LIMIT, REGISTER_LUA, UNVERIFIED, MemoryStore, SQLiteStore,
                              RateLimited, ReportRequest, StoreUnavailable, UpstashRedisStore, get_store, reports_disabled)
 from backend.tools import ToolExecutor
 
@@ -38,7 +38,57 @@ def serve(sock, path, minute):
             server.run(sockets=[sock])
 
 
-class ReportTests(unittest.TestCase):
+class LifecycleChecks:
+    def test_history_boundaries_and_resolution(self):
+        first = self.post()
+        self.assertEqual(first["retained_until"], "2026-12-18T03:00:00Z")
+        self.now += timedelta(hours=2)
+        self.assertEqual(self.store.active(), [])
+        self.assertEqual(self.store.recent()[0].status, "advisory")
+        reply = self.client.post("/api/reports/resolve", json=NODE)
+        resolved = dict(first, status="resolved", resolved_at=first["expires_at"])
+        self.assertEqual(reply.json(), [resolved])
+        self.now = START + timedelta(hours=24) - timedelta(milliseconds=1)
+        self.assertEqual(self.client.get("/api/blocks").json(), [resolved])
+        self.now += timedelta(milliseconds=1)
+        self.assertEqual(self.store.recent(), [])
+        self.assertEqual(self.client.post("/api/reports/resolve", json=NODE).status_code, 404)
+
+    def test_resolve_by_reason_all_and_reregister(self):
+        path = "/api/reports/resolve"
+        target = dict(target_type="node", target_id=NODE["target_id"])
+        self.assertEqual(self.client.post(path, json=dict(target, target_id="missing")).status_code, 400)
+        self.assertEqual(self.client.post(path, json=target).json()["detail"]["code"], "report_not_found")
+        original = self.client.post("/api/routes", json=ROUTE).json()
+        first = self.post()
+        self.post(dict(NODE, reason="공사"))
+        self.post(dict(NODE, reason="침수"))
+        self.now += timedelta(minutes=5)
+        self.assertNotEqual(self.client.post("/api/routes", json=ROUTE).json(), original)
+        one, = self.client.post(path, json=NODE).json()
+        self.assertEqual(one["id"], first["id"])
+        self.assertEqual(self.client.post(path, json=NODE).status_code, 404)
+        self.assertEqual(len(self.store.active()), 2)
+        many = self.client.post(path, json=target).json()
+        self.assertEqual({r["reason"] for r in many}, {"공사", "침수"})
+        self.assertEqual(self.client.post("/api/routes", json=ROUTE).json(), original)
+        fresh = self.post()
+        self.assertNotEqual(first["id"], fresh["id"])
+        self.assertEqual(fresh["expires_at"], "2026-12-17T05:05:00Z")
+        self.assertEqual(self.store.active()[0].id, fresh["id"])
+
+    def test_register_and_resolve_share_limit_including_misses(self):
+        path = "/api/reports/resolve"
+        for _ in range(LIMIT - 1):
+            self.post()
+        self.assertEqual(self.client.post(path, json=EDGE).status_code, 404)
+        response = self.client.post(path, json=NODE)
+        self.assertEqual((response.status_code, response.headers["Retry-After"]), (429, "60"))
+        self.now += timedelta(minutes=1)
+        self.assertEqual(self.client.post(path, json=NODE).status_code, 200)
+
+
+class ReportTests(LifecycleChecks, unittest.TestCase):
     def setUp(self):
         self.now = START
         self.store = MemoryStore(lambda: self.now)
@@ -52,6 +102,18 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_legacy_payload_keeps_original_expiry(self):
+        report = self.post()
+        for field in ("retained_until", "resolved_at", "status"):
+            del report[field]
+        with self.store.db as db:
+            db.execute("UPDATE reports SET expires=?, payload=?",
+                       ((START + timedelta(hours=2)).isoformat(), json_module.dumps(report)))
+        legacy, = self.store.active()
+        self.assertEqual(legacy.retained_until, legacy.expires_at)
+        self.now += timedelta(hours=2)
+        self.assertEqual(self.store.recent(), [])
+
     def test_server_clock_dedup_and_independent_expiry(self):
         first = self.post()
         self.assertEqual(first["reported_at"], "2026-12-17T03:00:00Z")
@@ -61,7 +123,8 @@ class ReportTests(unittest.TestCase):
         second = self.post(dict(NODE, reason="공사"))
         self.assertEqual(self.client.get("/api/blocks").json(), [first, second])
         self.now += timedelta(minutes=1)
-        self.assertEqual(self.client.get("/api/blocks").json(), [second])
+        self.assertEqual(self.client.get("/api/blocks?active_only=true").json(), [second])
+        self.assertEqual(self.client.get("/api/blocks").json(), [dict(first, status="advisory"), second])
         self.assertNotEqual(self.post()["id"], first["id"])
 
     def test_invalid_targets_reasons_and_time_injection(self):
@@ -189,6 +252,29 @@ class VercelTests(unittest.TestCase):
             self.assertIn("고장", [r["reason"] for r in direct["bypassed_reasons"]])
             self.assertTrue(self.chat().raise_for_status().json()["reports_available"])
 
+    def test_remote_history_active_and_resolution_validation(self):
+        os.environ.update(DANGIL_REPORTS_URL="https://store.invalid", DANGIL_REPORTS_TOKEN="offline")
+        store = get_store()
+        request = ResolveReportRequest(**NODE)
+        report = dict(NODE, id="remote", reported_at=START.isoformat(),
+                      expires_at=(START + timedelta(hours=2)).isoformat())
+        resolved = dict(report, resolved_at=START.isoformat(), status="resolved")
+        with patch("backend.reports.httpx.request") as send:
+            send.return_value = httpx.Response(200, json=[report])
+            for method, suffix in [(store.recent, ""), (store.active, "?active_only=true")]:
+                self.assertEqual(method()[0].id, "remote")
+                self.assertEqual(str(send.call_args.args[1]), "https://store.invalid/api/blocks" + suffix)
+            send.return_value = httpx.Response(200, json=[resolved])
+            self.assertEqual(store.resolve(request, "client")[0].status, "resolved")
+            self.assertEqual(str(send.call_args.args[1]), "https://store.invalid/api/reports/resolve")
+            for payload in ([], [report], [dict(resolved, target_id="x")], [dict(resolved, reason="공사")]):
+                send.return_value = httpx.Response(200, json=payload)
+                with self.assertRaises(StoreUnavailable):
+                    store.resolve(request, "client")
+            for status, expected in [(404, 404), (429, 429), (500, 503)]:
+                send.return_value = httpx.Response(status)
+                self.assertEqual(self.client.post("/api/reports/resolve", json=NODE).status_code, expected)
+
     def test_origin_requires_authentication(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "origin.sqlite"
         path.touch()
@@ -243,12 +329,18 @@ class SharedTests(unittest.TestCase):
         self.assertIn("고장", [r["reason"] for r in detour["bypassed_reasons"]])
         minute.value = 120
         for client in clients:
-            self.assertEqual(client.get("/api/blocks").json(), [])
+            self.assertEqual(client.get("/api/blocks?active_only=true").json(), [])
+            self.assertEqual(client.get("/api/blocks").json(), [dict(first, status="advisory")])
             self.assertEqual(client.post("/api/routes", json=ROUTE).json(), original)
+
+        self.assertEqual(a.post("/api/reports/resolve", json=NODE).status_code, 200)
+        self.assertEqual(b.get("/api/blocks").json()[0]["status"], "resolved")
+        minute.value = 1440
+        self.assertEqual(b.get("/api/blocks").json(), [])
 
 
 class FakeUpstash:
-    """In-memory stand-in for the REST endpoint. It mirrors the two Lua scripts in Python,
+    """In-memory stand-in for the REST endpoint. It mirrors the Lua scripts in Python,
     so it checks the contract and key layout, not real Redis Lua compatibility."""
 
     def __init__(self):
@@ -260,10 +352,14 @@ class FakeUpstash:
         z = self.zsets.get(key, {})
         return [m for m, s in sorted(z.items(), key=lambda i: (i[1], i[0])) if low <= s <= high]
 
-    def purge(self, data, exp, now):
+    def purge(self, data, exp, block, resolved, now):
         for field in self.zrange(exp, high=now):
             self.hashes.get(data, {}).pop(field, None)
+            self.hashes.get(resolved, {}).pop(field, None)
+            self.zsets.get(block, {}).pop(field, None)
             del self.zsets[exp][field]
+        for field in self.zrange(block, high=now):
+            del self.zsets[block][field]
 
     def post(self, url, headers=None, json=None, **kwargs):
         self.calls.append((url, headers, json, kwargs))
@@ -272,28 +368,41 @@ class FakeUpstash:
         _, script, numkeys, *rest = json
         keys, args = rest[:numkeys], rest[numkeys:]
         with self.lock:
-            data, exp = keys[:2]
+            data, exp, block, resolved = keys[:4]
             now = int(args[0])
-            self.purge(data, exp, now)
+            self.purge(data, exp, block, resolved, now)
+            stamps = self.hashes.setdefault(resolved, {})
+            blocks = self.zsets.setdefault(block, {})
             if script == ACTIVE_LUA:
                 out = []
                 for field in self.zrange(exp):
                     if field not in self.hashes.get(data, {}):
                         return httpx.Response(400, json={"error": "missing report payload"})
-                    out.append([field, str(self.zsets[exp][field]), self.hashes[data][field]])
+                    out.append([field, str(self.zsets[exp][field]), self.hashes[data][field], stamps.get(field, '')])
                 return httpx.Response(200, json={"result": out})
-            assert script == REGISTER_LUA
-            attempts = self.zsets.setdefault(keys[2], {})
-            for member in self.zrange(keys[2], high=now - int(args[5])):
+            assert script in (REGISTER_LUA, RESOLVE_LUA)
+            attempts = self.zsets.setdefault(keys[4], {})
+            for member in self.zrange(keys[4], high=now - int(args[4])):
                 del attempts[member]
-            if len(attempts) >= int(args[4]):
+            if len(attempts) >= int(args[3]):
                 return httpx.Response(200, json={"result": "RATE_LIMITED"})
-            attempts[args[3]] = now
+            attempts[args[1]] = now
             hashed = self.hashes.setdefault(data, {})
-            if args[2] not in hashed:
-                hashed[args[2]] = args[6]
-                self.zsets.setdefault(exp, {})[args[2]] = int(args[1])
-            return httpx.Response(200, json={"result": hashed[args[2]]})
+            if script == RESOLVE_LUA:
+                out = []
+                for field in args[5:]:
+                    if field in hashed and field not in stamps:
+                        blocks.pop(field, None)
+                        stamps[field] = args[2]
+                        out.append([field, hashed[field], args[2]])
+                return httpx.Response(200, json={"result": out})
+            field = args[2]
+            if field not in blocks or field in stamps:
+                hashed[field] = args[5]
+                stamps.pop(field, None)
+                self.zsets.setdefault(exp, {})[field] = int(args[6])
+                blocks[field] = int(args[7])
+            return httpx.Response(200, json={"result": hashed.get(field)})
 
 
 URL, TOKEN, PROD = "https://store.example.org", "offline-token", "dangil:production:"
@@ -362,7 +471,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(len({slash, other, PROD, "dangil:preview:minjun:", "dangil:preview:feature-1:"}), 5)
 
 
-class UpstashTests(unittest.TestCase):
+class UpstashTests(LifecycleChecks, unittest.TestCase):
     def setUp(self):
         self.now = START
         self.fake = FakeUpstash()
@@ -388,7 +497,8 @@ class UpstashTests(unittest.TestCase):
         second = self.post(dict(NODE, reason="공사"))
         self.assertEqual(self.client.get("/api/blocks").json(), [first, second])
         self.now = START + timedelta(hours=2)
-        self.assertEqual(self.client.get("/api/blocks").json(), [second])
+        self.assertEqual(self.client.get("/api/blocks?active_only=true").json(), [second])
+        self.assertEqual(self.client.get("/api/blocks").json(), [dict(first, status="advisory"), second])
         self.assertNotEqual(self.post()["id"], first["id"])
         self.now = START + timedelta(hours=2, minutes=1) - timedelta(milliseconds=1)
         self.assertEqual(len(self.client.get("/api/blocks").json()), 2)
@@ -412,8 +522,12 @@ class UpstashTests(unittest.TestCase):
     def test_one_eval_per_operation_and_request_shape(self):
         self.post()
         self.client.get("/api/blocks")
-        self.assertEqual(len(self.fake.calls), 2)
-        for (url, headers, command, kwargs), script in zip(self.fake.calls, (REGISTER_LUA, ACTIVE_LUA)):
+        self.client.post("/api/reports/resolve", json=NODE)
+        self.assertEqual(len(self.fake.calls), 3)
+        for (url, headers, command, kwargs), script in zip(self.fake.calls, (REGISTER_LUA, ACTIVE_LUA, RESOLVE_LUA)):
+            self.assertEqual(command[3:7], [PROD + "reports:" + k for k in ("data", "exp", "block", "resolved")])
+            self.assertEqual(command[2], 4 if script == ACTIVE_LUA else 5)
+            self.assertNotIn("cjson", script)
             self.assertEqual(url, URL + "/")
             self.assertEqual(command[:2], ["EVAL", script])
             self.assertEqual(headers, {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json",
@@ -462,17 +576,34 @@ class UpstashTests(unittest.TestCase):
         check(payload=payload.replace(NODE["target_id"], "other"))
         check(payload=payload.replace(NODE["reason"], "공사"))
         check(score=score + 1)
-        self.fake.fail = httpx.Response(200, json={"result": [[field, "abc", payload]]})
+        for stamp in ("bad", "2026-12-17T03:00:00", "2026-12-18T03:00:00Z"):
+            self.fake.hashes[PROD + "reports:resolved"] = {field: stamp}
+            check()
+        self.fake.hashes[PROD + "reports:resolved"].clear()
+        self.fake.fail = httpx.Response(200, json={"result": [[field, "abc", payload, ""]]})
         self.assertEqual(self.client.get("/api/blocks").status_code, 503)
         self.fake.fail = None
         self.fake.hashes[data] = {field: payload}
         self.fake.zsets[exp] = {field: score}
         self.assertEqual(self.client.get("/api/blocks").json(), [report])
         # Payload and score agree but are already expired relative to the clock.
-        stale = json_module.dumps(dict(report, expires_at="2026-12-17T02:59:59Z"), ensure_ascii=False)
+        stale = json_module.dumps(dict(report, expires_at="2026-12-17T02:59:59Z", retained_until="2026-12-17T02:59:59Z"), ensure_ascii=False)
         stale_score = (START - EPOCH) // timedelta(milliseconds=1) - 1000
-        self.fake.fail = httpx.Response(200, json={"result": [[field, str(stale_score), stale]]})
+        self.fake.fail = httpx.Response(200, json={"result": [[field, str(stale_score), stale, ""]]})
         self.assertEqual(self.client.get("/api/blocks").status_code, 503)
+
+    def test_legacy_redis_row_uses_original_score(self):
+        report = self.post()
+        for key in ("retained_until", "resolved_at", "status"):
+            del report[key]
+        data = self.fake.hashes[PROD + "reports:data"]
+        field, = data
+        data[field] = json_module.dumps(report)
+        self.fake.zsets[PROD + "reports:exp"] = self.fake.zsets.pop(PROD + "reports:block")
+        legacy, = self.store.active()
+        self.assertEqual(legacy.retained_until, legacy.expires_at)
+        self.now += timedelta(hours=2)
+        self.assertEqual(self.store.recent(), [])
 
     def test_register_returns_expired_payload_is_unavailable(self):
         report = self.post()
@@ -500,6 +631,8 @@ class UpstashTests(unittest.TestCase):
         self.now = START + timedelta(hours=2)
         self.assertEqual(self.store.active(), [])
         self.assertEqual(preview.active(), [later])
+        preview.resolve(ResolveReportRequest(**NODE), "client")
+        self.assertEqual(self.store.recent()[0].status, "advisory")
 
     def test_concurrent_instances_agree(self):
         stores = [self.new(PROD), self.new(PROD)]

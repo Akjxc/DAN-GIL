@@ -630,12 +630,14 @@ export default function LiveMap({
         'kakao-block-marker',
         marker.isBuildingLevel ? 'is-building-level' : '',
         marker.count > 1 ? 'is-multi' : '',
+        marker.isAdvisoryOnly ? 'is-advisory' : '',
       ]
         .filter(Boolean)
         .join(' ');
       btn.dataset.blockMarkerKey = marker.key;
       btn.dataset.buildingLevel = marker.isBuildingLevel ? 'true' : 'false';
       btn.dataset.targetIds = marker.items.map((i) => i.target_id).join(',');
+      btn.dataset.markerPhase = marker.hasActive ? 'active' : 'advisory';
       btn.setAttribute('aria-label', marker.ariaLabel);
 
       const icon = document.createElement('span');

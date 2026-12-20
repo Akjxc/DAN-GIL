@@ -3,6 +3,7 @@
 import copy
 import time
 import unittest
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,7 @@ from backend.agent import (
 )
 from backend.graph import load_graph
 from backend.main import app, routes
+from backend.reports import MemoryStore, ReportRequest, StoreUnavailable
 from backend.restrictions import known_edge_ids
 from backend.routing import canonicalize_place_text, search_places
 from backend.tools import (
@@ -508,6 +510,124 @@ class ReportIntentTests(unittest.TestCase):
         response = self.client.post("/api/chat", json={"message": "1공 엘리베이터 고장났어"})
         self.assertEqual(response.status_code, 504)
         self.assertEqual(response.json()["detail"]["code"], "ai_timeout")
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 17, tzinfo=UTC)
+        self.store = MemoryStore(lambda: self.now)
+        self.addCleanup(self.store.db.close)
+        self.target = dict(target_type="node", target_id="engineering1Elevator")
+        self.first = self.store.register(ReportRequest(**self.target, reason="고장"), "offline")
+        for module in ("backend.agent", "backend.tools"):
+            self.enterContext(patch(module + ".get_store", return_value=self.store))
+        self.register = self.enterContext(patch.object(self.store, "register", wraps=self.store.register))
+        self.resolve = self.enterContext(patch.object(self.store, "resolve", wraps=self.store.resolve))
+
+    def propose(self, message, query="1공 엘리베이터", **kwargs):
+        call = calls_response(("propose_resolve", dict(query=query, **kwargs)))
+        agent, executor, _, _ = setup_agent([call])
+        return agent.chat(ChatRequest(message=message), executor)
+
+    def test_recovery_confirmation_never_writes(self):
+        reply = self.propose("제1공학관 승강기 이제 괜찮아졌어")
+        self.assertEqual(reply.status, "resolve_candidate")
+        self.assertEqual(reply.resolve_candidates[0].id, self.first.id)
+        self.assertIn("아직 해제되지 않았어요", reply.message)
+        self.register.assert_not_called()
+        self.resolve.assert_not_called()
+        self.assertEqual(self.store.active(), [self.first])
+
+    def test_ambiguous_and_reason_filtered_recovery(self):
+        self.now += timedelta(hours=2)
+        self.store.register(ReportRequest(**self.target, reason="공사"), "offline")
+        message = "1공 엘리베이터 고쳐졌어"
+        reply = self.propose(message)
+        self.assertEqual(reply.status, "resolve_clarification")
+        self.assertEqual([r.status for r in reply.resolve_candidates], ["active", "advisory"])
+        reply = self.propose(message, reason="고장")
+        self.assertEqual(reply.resolve_candidates[0].id, self.first.id)
+        self.resolve.assert_not_called()
+
+    def test_no_unsubstantiated_or_negative_recovery(self):
+        for text in ("고장났어", "아직 안 고쳐졌어", "정상인가요", "고쳐졌니", "열렸어?",
+                     "정상 아니야", "복구 취소", "통제 풀렸지만 막혀", "이용 중"):
+            self.assertEqual(self.propose("1공 엘리베이터 " + text).status, "reply")
+        self.assertEqual(self.propose("11공 엘리베이터 복구").status, "reply")
+        self.assertEqual(self.propose("1공 엘리베이터 복구", target_id="x").error_code,
+                         "invalid_resolve_arguments")
+        self.assertEqual(report_candidates("1공 엘리베이터 고장 수리 끝났어",
+                                          ProposeReportArgs(query="1공 엘리베이터", reason="고장"), []), [])
+        self.resolve.assert_not_called()
+
+    def test_duplicate_edge_names_use_endpoints_and_resolve_by_id(self):
+        graph = load_graph().copy()
+        edges = list(graph.edges(data=True))[:2]
+        for _, _, data in edges:
+            data["name"] = "임시 연결 통로"
+            self.store.register(ReportRequest(target_type="edge", target_id=data["id"], reason="폐쇄"), "offline")
+        with patch("backend.routing.load_graph", return_value=graph):
+            recent = ToolExecutor().execute("list_recent_reports", {})["reports"][1:]
+            self.assertEqual(len({r["label"] for r in recent}), 2)
+            for item, (u, v, data) in zip(recent, edges):
+                self.assertIn(graph.nodes[u]["name"], item["label"])
+                self.assertIn(graph.nodes[v]["name"], item["label"])
+                self.assertEqual(item["avoid_edge_ids"], [data["id"]])
+                reply = self.propose(data["id"] + " 열렸어", data["id"])
+                self.assertEqual(reply.status, "resolve_candidate")
+                self.assertEqual(reply.resolve_candidates[0].target_id, data["id"])
+        self.resolve.assert_not_called()
+
+    def test_disabled_and_unavailable(self):
+        with patch("backend.agent.reports_disabled", return_value=True):
+            self.assertIn("저장소", self.propose("1공 엘리베이터 정상").message)
+        with patch("backend.tools.reports_disabled", return_value=True):
+            self.assertEqual(ToolExecutor().execute("list_recent_reports", {}),
+                             {"reports_available": False, "reports": []})
+        with patch.object(self.store, "recent", side_effect=StoreUnavailable):
+            with self.assertRaises(StoreUnavailable):
+                self.propose("1공 엘리베이터 정상")
+            with self.assertRaises(StoreUnavailable):
+                ToolExecutor().execute("list_recent_reports", {})
+
+    def test_grounded_exclusions_in_real_routing(self):
+        self.now += timedelta(hours=2)
+        args = dict(start_node_id="engineering1F1Hall", end_node_id="engineering1Elevator")
+        for name, params, key in [("list_recent_reports", {}, "reports"),
+                                  ("search_avoid_targets", {"query": "1공 엘리베이터"}, "matches")]:
+            executor = ToolExecutor()
+            executor.known_node_ids.update(args.values())
+            bad = executor.execute("find_route", dict(args, excluded_edge_ids=["invented"]))
+            self.assertEqual(bad, {"status": "error", "code": "search_avoid_targets_first"})
+            ungrounded = executor.execute("find_route", dict(args, excluded_edge_ids=["engineering1F1HallToElevator"]))
+            self.assertEqual(ungrounded["code"], "search_avoid_targets_first")
+            target = executor.execute(name, params)[key][0]
+            self.assertEqual(target["label"], "제1공학관 엘리베이터")
+            ids = target["avoid_edge_ids"]
+            self.assertEqual(executor.known_avoid_edge_ids, set(ids))
+            if name == "list_recent_reports":
+                self.assertEqual(target["status"], "advisory")
+            route = executor.execute("find_route", dict(args, excluded_edge_ids=ids[:1] * 2))
+            self.assertEqual(route["status"], "ok")
+            self.assertEqual(route["excluded_edge_ids"], ids[:1])
+            blocked = executor.execute("find_route", dict(args, excluded_edge_ids=ids))
+            self.assertEqual(blocked["status"], "no_route")
+            self.assertEqual(blocked["excluded_edge_ids"], ids)
+
+    def test_chat_no_route_preserves_excluded_edge_ids(self):
+        self.now += timedelta(hours=2)
+        args = dict(start_node_id="engineering1F1Hall", end_node_id="engineering1Elevator")
+        ids = [data["id"] for data in load_graph()["engineering1Elevator"].values()]
+        executor = ToolExecutor()
+        executor.known_node_ids.update(args.values())
+        agent, _, _, _ = setup_agent([
+            calls_response(("list_recent_reports", {})),
+            calls_response(("find_route", dict(args, excluded_edge_ids=ids))),
+        ])
+        reply = agent.chat(ChatRequest(message="1공 엘리베이터 빼고 가줘"), executor)
+        self.assertEqual(reply.status, "no_route")
+        self.assertIsNone(reply.route)
+        self.assertEqual(reply.excluded_edge_ids, ids)
 
 
 class AliasAndContractTests(unittest.TestCase):
