@@ -2493,15 +2493,14 @@ a {
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
     overflow: hidden;
-    transition: height 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: height;
   }
 
   .bottom-sheet-shell.is-mobile[hidden] {
     display: none;
   }
 
-  .bottom-sheet-shell.is-mobile.snap-expanded {
+  .bottom-sheet-shell.is-mobile:not([data-compact]) {
+    height: 100%;
     z-index: 50;
     padding-top: env(safe-area-inset-top);
     border: 0;
@@ -2512,15 +2511,14 @@ a {
     display: none;
   }
 
-  .sheet-snap-btn.sheet-close-btn {
-    min-width: 32px;
-    min-height: 32px;
-    font-size: 20px;
+  .sheet-close-btn {
+    flex: 0 0 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: #f1f5f9;
+    color: var(--text);
+    font-size: 24px;
     line-height: 1;
-  }
-
-  .bottom-sheet-shell.is-mobile.is-dragging {
-    transition: none;
   }
 
   .bottom-sheet-header {
@@ -2531,24 +2529,6 @@ a {
     padding: 6px 14px 8px;
     border-bottom: 1px solid #eef2f6;
     background: var(--surface);
-    touch-action: none;
-    user-select: none;
-  }
-
-  .bottom-sheet-handle-btn {
-    width: 100%;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border-radius: 8px;
-  }
-
-  .bottom-sheet-pill {
-    width: 40px;
-    height: 4px;
-    border-radius: 999px;
-    background: #cbd5e1;
   }
 
   .bottom-sheet-bar-row {
@@ -2566,31 +2546,6 @@ a {
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
-  }
-
-  .bottom-sheet-snap-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 2px;
-    border-radius: 9px;
-    background: #f1f5f9;
-    flex-shrink: 0;
-  }
-
-  .sheet-snap-btn {
-    padding: 4px 8px;
-    border-radius: 7px;
-    font-size: 10.5px;
-    font-weight: 700;
-    color: #64748b;
-    white-space: nowrap;
-  }
-
-  .sheet-snap-btn.active {
-    background: var(--surface);
-    color: var(--primary);
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
   }
 
   .bottom-sheet-top-slot {
@@ -2617,7 +2572,7 @@ a {
     overscroll-behavior: contain;
   }
 
-  .bottom-sheet-shell.is-mobile.snap-collapsed .bottom-sheet-body {
+  .bottom-sheet-shell.is-mobile[data-compact] .bottom-sheet-body {
     display: none;
   }
 
@@ -2686,9 +2641,6 @@ a {
     gap: 4px;
   }
 
-  .bottom-sheet-handle-btn {
-    height: 16px;
-  }
 }
 
 .departure-time {
@@ -4037,9 +3989,6 @@ a {
     font-size: 11px;
   }
 
-  .bottom-sheet-shell.snap-collapsed .bottom-sheet-header {
-    padding-bottom: 8px;
-  }
 }
 
 @media (max-width: 768px) and (max-height: 460px) {
@@ -4074,10 +4023,6 @@ a {
   .bottom-sheet-header {
     padding: 4px 12px 6px;
     gap: 4px;
-  }
-
-  .bottom-sheet-handle-btn {
-    padding: 2px 0;
   }
 
   .bottom-sheet-top-slot {
